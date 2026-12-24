@@ -1,0 +1,84 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using Colossal;
+using Colossal.Localization;
+using Game.SceneFlow;
+
+namespace AdvancedSchoolTab
+{
+    internal static class Locale
+    {
+        private static readonly Dictionary<string, string[]> Texts = new Dictionary<string, string[]>
+        {
+            { "Elementary", new[] {"Elementary School", "초등학교"} },
+            { "HighSchool", new[] {"High School", "고등학교"} },
+            { "College", new[] {"College", "전문대학"} },
+            { "University", new[] {"University", "대학교"} },
+            { "OnlyElementary", new[] {"Show elementary schools", "초등학교만 표시"} },
+            { "OnlyHigh", new[] {"Show high schools", "고등학교만 표시"} },
+            { "OnlyHigher", new[] {"Show colleges and universities", "대학교만 표시"} },
+            { "FilterTitle", new[] {"School display", "학교 표시"} },
+            { "Students", new[] {"Enrolled / capacity", "재학생 / 최대 인원"} },
+            { "Coverage", new[] {"Road distance to eligible schools", "기준 미만 학교까지 자동차도로 거리"} },
+            { "Residence", new[] {"Homes of enrolled students", "실제 재학생 거주지"} },
+            { "MissingHomes", new[] {"Some residences are unknown", "일부 재학생의 거주지 미확인"} },
+            { "Calculating", new[] {"Calculating road network…", "도로망 계산 중…"} },
+            { "NoSchools", new[] {"No schools of this type", "해당 유형 학교 없음"} },
+            { "AllExcluded", new[] {"No schools below exclusion threshold", "제외 기준 미만 학교 없음"} },
+            { "MissingData", new[] {"Some school or road access data is unavailable", "일부 학교 또는 도로 접속 정보 미확인"} },
+            { "Unsupported", new[] {"Road data unavailable; see AST log", "도로 자료 확인 불가 · AST 로그 확인"} },
+            { "Unreachable", new[] {"Unreachable road access", "도로 경로 없음"} },
+            { "Threshold", new[] {"Exclude at or above", "다음 비율 이상 제외"} },
+            { "FilterUnavailable", new[] {"Education panel integration unavailable; see AST log", "교육 패널 연결 미확인 · AST 로그 확인"} },
+            { "NearFar", new[] {"Near → far", "가까움 → 멂"} },
+            { "Density", new[] {"Few → many students", "재학생 적음 → 많음"} },
+            { "Group", new[] {"Coverage", "학교 접근성"} },
+            { "Option", new[] {"School exclusion threshold (%)", "음영 계산 시 학교 제외 기준 (%)"} },
+            { "OptionDesc", new[] {"Exclude elementary and high schools at or above this percentage of upgraded capacity. Does not change enrollment or label colors.", "업그레이드 합산 정원 대비 설정값 이상인 초·고등학교를 음영 계산에서 제외합니다. 실제 정원과 라벨 색상은 바뀌지 않습니다."} }
+        };
+
+        internal static bool IsKorean
+        {
+            get
+            {
+                // Do not depend on an unverified compile-time locale property.
+                try
+                {
+                    var manager = GameManager.instance?.localizationManager;
+                    if (manager != null)
+                    {
+                        foreach (string member in new[] { "activeLocaleId", "activeLocale" })
+                        {
+                            var prop = manager.GetType().GetProperty(member);
+                            if (prop?.GetValue(manager) is string locale && !string.IsNullOrEmpty(locale))
+                                return locale.StartsWith("ko", StringComparison.OrdinalIgnoreCase);
+                        }
+                    }
+                }
+                catch { }
+                return CultureInfo.CurrentUICulture.Name.StartsWith("ko", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        private static string Text(string key, bool ko) => Texts[key][ko ? 1 : 0];
+        internal static void Register(Setting setting)
+        {
+            var manager = GameManager.instance?.localizationManager;
+            if (manager == null) return;
+            foreach (string locale in manager.GetSupportedLocales())
+            {
+                bool ko = locale.StartsWith("ko", StringComparison.OrdinalIgnoreCase);
+                var entries = new Dictionary<string, string>();
+                foreach (var kv in Texts) entries["AdvancedSchoolTab." + kv.Key] = kv.Value[ko ? 1 : 0];
+                string page = setting.id;
+                entries["Options.SECTION[" + page + "]"] = "Advanced School Tab";
+                entries["Options.TAB[" + page + "." + Setting.TabGeneral + "]"] = ko ? "일반" : "General";
+                entries["Options.GROUP[" + page + "." + Setting.GroupCoverage + "]"] = Text("Group", ko);
+                string property = page + "." + nameof(Setting) + "." + nameof(Setting.CoverageExclusionPercent);
+                entries["Options.OPTION[" + property + "]"] = Text("Option", ko);
+                entries["Options.OPTION_DESCRIPTION[" + property + "]"] = Text("OptionDesc", ko);
+                manager.AddSource(locale, new MemorySource(entries));
+            }
+        }
+    }
+}

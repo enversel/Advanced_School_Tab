@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+ <PropertyGroup><TargetFramework>net8.0</TargetFramework><OutputType>Exe</OutputType><EnableDefaultCompileItems>false</EnableDefaultCompileItems><NoWarn>CS8981;CS0649</NoWarn></PropertyGroup>
+ <ItemGroup>
+  <Compile Include="../../Core/*.cs"/>
+  <Compile Include="../../Game/CoverageNetwork.cs"/>
+  <Compile Include="SdkShapes.cs"/>
+  <Compile Include="Program.cs"/>
+ </ItemGroup>
+</Project>

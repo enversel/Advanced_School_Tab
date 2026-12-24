@@ -1,0 +1,100 @@
+# AST Windows 개발 테스트
+
+**현재 버전은 v0.1.0 첫 테스트 후보입니다.** CS2 게임을 종료하고 새 테스트 세이브 사본을 준비합니다. CS2 모딩 툴체인은 게임 옵션의 Modding에서 설치되어 있어야 합니다. .NET 8 SDK(독립 테스트), 게임 툴체인이 지원하는 .NET SDK(실제 모드), Node.js 18 이상이 필요합니다. 각 명령은 순서대로 실행하고 오류 발생 시 그 단계에서 멈춥니다.
+
+## 1. 소스 준비
+
+최초:
+
+```powershell
+Set-Location C:\CS2Modding
+git clone https://github.com/enversel/Advanced_School_Tab.git
+Set-Location .\Advanced_School_Tab
+```
+
+이미 복제한 경우:
+
+```powershell
+Set-Location C:\CS2Modding\Advanced_School_Tab
+git pull --ff-only origin main
+```
+
+```powershell
+git rev-parse --short HEAD
+```
+
+## 2. 게임 DLL 없이 독립 검증
+
+```powershell
+dotnet run --project .\Tests\AstTests.csproj -c Release
+```
+
+```powershell
+dotnet run --project .\Tests\AdapterFixtures\AdapterFixtures.csproj -c Release
+```
+
+AdapterFixtures는 직접 만든 작은 API 모형에 실제 차선 스냅샷 변환/거리 계산 코드를 연결합니다. **Game.dll의 실제 API, 차선 데이터 의미, 게임 성능 검증을 대체하지 않습니다.**
+
+## 3. 실제 게임 SDK 빌드
+
+```powershell
+$toolPath = $env:CSII_TOOLPATH
+if (-not $toolPath) { $toolPath = [Environment]::GetEnvironmentVariable('CSII_TOOLPATH','User') }
+Test-Path (Join-Path $toolPath 'Mod.props')
+```
+
+False 또는 오류면 게임 모딩 툴체인을 먼저 확인하세요. True이면:
+
+```powershell
+dotnet build .\AdvancedSchoolTab.csproj -c Debug --no-incremental
+```
+
+SDK 레퍼런스/컴파일 오류가 있으면 오류 전체를 기록하세요. 이 빌드 단계는 개발 환경 밖의 실제 설치 Game.dll에 대한 최초 검증입니다.
+
+## 4. UI 빌드 (C# 배포 뒤 실행)
+
+```powershell
+Set-Location .\UI
+npm.cmd ci
+```
+
+```powershell
+npm.cmd run typecheck
+npm.cmd test
+```
+
+```powershell
+$modsPath = $env:CSII_LOCALMODSPATH
+if (-not $modsPath) { $modsPath = [Environment]::GetEnvironmentVariable('CSII_LOCALMODSPATH','User') }
+if (-not $modsPath) { $modsPath = Join-Path $env:USERPROFILE 'AppData\LocalLow\Colossal Order\Cities Skylines II\Mods' }
+$env:AST_UI_OUTPUT = Join-Path $modsPath 'AdvancedSchoolTab'
+npm.cmd run build
+```
+
+```powershell
+Get-ChildItem $env:AST_UI_OUTPUT -File | Select-Object Name,Length,LastWriteTime
+```
+
+확인 대상: AdvancedSchoolTab.dll, AdvancedSchoolTab.mjs, AdvancedSchoolTab.css. DLL이 보이지 않으면 SDK가 실제 배포한 폴더를 확인하고, UI를 같은 폴더에 빌드합니다. 오래된 DLL과 새 UI를 섞지 않습니다.
+
+## 5. 복사 세이브 실게임 테스트 (앞 단계 통과 후)
+
+1. AST 활성화 후 테스트 세이브 복사본 로드. 일반 화면/다른 정보 탭에서 AST 라벨 및 음영이 없는지 확인. 교육 탭 클릭 시 유형 필터가 자동 나타나는지 확인(별도 모드 버튼 없음).
+2. 초·고등학교·대학을 각각 배치/조회. 체크박스 기본값 일괄 ON, 각각만 ON, 복수, 모두 OFF를 테스트. 학교 유형과 숫자 표시, 네트워크 표시의 기존 동작도 확인. 다른 모드와 함께 사용하기 전 AST 단독으로 시험.
+3. 학교 상세 패널의 재학생/정원과 라벨 일치 확인. 실제 정원을 증가시키는 증축 모듈 설치/제거 및 활성 여부 변경: 최대 정원, 색상, 음영 후보 갱신 확인.
+4. 기존 학교 이름 그대로 유지되는지 확인. 같은 이름을 가진 도로 한 곳에 새 초등학교 2개를 배치하고 자동 이름/번호 확인. 다른 타입 독립 명명, 직접 이름 수정, 저장/로드 후 유지 확인.
+5. 학교 선택 → 해당 학교 재학생의 거주지 표시. 다른 학교 선택, 유형 OFF, 선택 해제 확인.
+6. 배치 화면: 가까운 학교 A와 먼 B를 같은 유형으로 미리 건설. 기준 100%에서 A가 가득 차면 B까지 거리, 모든 학교 제외 시 짙은 음영 확인. 옵션 80%에서 400/500 제외, 증축 400/600 포함 확인. 실제 학생 수는 조작하지 말고 테스트에 적절한 세이브로 확인. 대학에는 제외율이 적용되지 않아야 함.
+7. 직선은 가깝지만 교량 우회가 필요한 경우, 단방향 도로, 단절 도로, 고가와 아랫길 평면 교차 테스트. 차선/접속 데이터 부족 시 미확인 표시, 직선 거리 대체 금지. 도로 접속 정확성과 차량 제한은 별도 검증 필요.
+8. 마우스로 배치 미리보기 움직이기, 다른 건물로 전환, Esc 취소, 세이브 재로드, 대도시 성능 확인. 계산은 화면 이동마다 재시작하지 않아야 하며, 로드/탭 전환 시 잔상이 없어야 함.
+
+## 6. 로그
+
+```powershell
+$log = Join-Path $env:USERPROFILE 'AppData\LocalLow\Colossal Order\Cities Skylines II\Logs\AdvancedSchoolTab.Mod.log'
+Get-Content $log -Tail 250
+```
+
+확인할 항목: AST 로드/바인딩, Education prefab ID 또는 사용 가능한 실제 ID, native Education UI extension mount/missing, 상태 전환, 정원에 따른 후보 수, road owner/arc 수, 미확인 도로 및 연결되지 않은 가구 수. UI 브라우저 콘솔의 `[AST]` 로그도 필요한 경우 기록합니다.
+
+**자동 PDX 게시 명령은 포함하지 않습니다.** 실제 빌드·게임 검증 합격 후에만 게시 준비를 진행합니다.

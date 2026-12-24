@@ -1,0 +1,300 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Colossal.Serialization.Entities;
+using Colossal.UI;
+using Colossal.UI.Binding;
+using Game;
+using Game.Buildings;
+using Game.Common;
+using Game.Net;
+using Game.Prefabs;
+using Game.Tools;
+using Game.UI;
+using Newtonsoft.Json;
+using Unity.Entities;
+using Unity.Mathematics;
+using UnityEngine;
+using UnityEngine.Scripting;
+using AdvancedSchoolTab.Core;
+using School = Game.Buildings.School;
+using SubLane = Game.Net.SubLane;
+using Road = Game.Net.Road;
+using Edge = Game.Net.Edge;
+using Building = Game.Buildings.Building;
+using Transform = Game.Objects.Transform;
+using NetNode = Game.Net.Node;
+
+namespace AdvancedSchoolTab
+{
+    internal static class CameraProjection
+    {
+        internal static Camera Camera => UIManager.defaultUISystem?.defaultUIView?.RenderingCamera ?? UnityEngine.Camera.main;
+        internal static Matrix4x4 Matrix(Camera cam) =>
+            cam.projectionMatrix * Matrix4x4.Scale(new Vector3(1,1,-1)) * cam.transform.worldToLocalMatrix;
+        internal static bool TryProject(Matrix4x4 matrix,float3 p,out float x,out float y)
+        {
+            var clip=matrix*new Vector4(p.x,p.y,p.z,1f);
+            x=y=0;
+            if(clip.w<=.001f||!math.isfinite(clip.w))return false;
+            x=(clip.x/clip.w+1)*.5f;y=(1-clip.y/clip.w)*.5f;
+            return math.isfinite(x)&&math.isfinite(y)&&x>=0&&x<=1&&y>=0&&y<=1;
+        }
+    }
+    internal sealed class LabelDto
+    {
+        public string id;
+        public int tier;
+        public int? students,capacity;
+        public double? ratio;
+        public float x,y;
+        public bool selected;
+    }
+    internal sealed class HudDto
+    {
+        public int mode,tier,threshold,state,eligible,total,missing,unreachable,students,unknownHomes;
+        public bool education,panelConnected;
+        public string selectedName;
+    }
+    public sealed partial class AstUISystem : UISystemBase
+    {
+        private const string Group="AdvancedSchoolTab";
+        private ToolSystem tools;
+        private PrefabSystem prefabs;
+        private NameSystem names;
+        private EntityQuery schoolQuery, edgeQuery, nodeQuery, homeQuery, infoQuery;
+        private InfoviewPrefab education;
+        private SchoolRegistry registry;
+        private CoverageController coverage;
+        private SchoolFilter filters=SchoolFilter.All;
+        private AstMode mode;
+        private SchoolTier placement;
+        private Entity selected;
+        private bool ready,panelConnected,loggedInfo;
+        private double nextSchoolRefresh,nextResidences,nextLabel;
+        private string lastContext="";
+        private string lastFault="";
+        private int missingHomes,totalStudents;
+        private List<Shade> residenceShades=new List<Shade>();
+        private ValueBinding<string> labelsBinding,hudBinding;
+        private ValueBinding<int> filterBinding;
+        private ValueBinding<bool> educationBinding;
+        private string lastLabels="",lastHud="";
+        internal IReadOnlyList<Shade> Shades => mode==AstMode.Selected?residenceShades:
+            mode==AstMode.Placement&&coverage?.Result!=null?coverage.Result.Shades:Array.Empty<Shade>();
+        internal bool IsResidence=>mode==AstMode.Selected;
+
+        [Preserve] protected override void OnCreate()
+        {
+            base.OnCreate();
+            tools=World.GetOrCreateSystemManaged<ToolSystem>();
+            prefabs=World.GetOrCreateSystemManaged<PrefabSystem>();
+            names=World.GetOrCreateSystemManaged<NameSystem>();
+            schoolQuery=GetEntityQuery(new EntityQueryDesc {
+                All=new[]{ComponentType.ReadOnly<School>(),ComponentType.ReadOnly<Building>(),
+                    ComponentType.ReadOnly<PrefabRef>(),ComponentType.ReadOnly<Transform>()},
+                None=new[]{ComponentType.ReadOnly<Temp>(),ComponentType.ReadOnly<Deleted>()}});
+            edgeQuery=GetEntityQuery(new EntityQueryDesc {
+                All=new[]{ComponentType.ReadOnly<Edge>(),ComponentType.ReadOnly<Road>(),ComponentType.ReadOnly<SubLane>()},
+                None=new[]{ComponentType.ReadOnly<Temp>(),ComponentType.ReadOnly<Deleted>()}});
+            nodeQuery=GetEntityQuery(new EntityQueryDesc {
+                All=new[]{ComponentType.ReadOnly<NetNode>(),ComponentType.ReadOnly<SubLane>()},
+                None=new[]{ComponentType.ReadOnly<Temp>(),ComponentType.ReadOnly<Deleted>()}});
+            homeQuery=GetEntityQuery(new EntityQueryDesc {
+                All=new[]{ComponentType.ReadOnly<ResidentialProperty>(),ComponentType.ReadOnly<Building>(),ComponentType.ReadOnly<Transform>()},
+                None=new[]{ComponentType.ReadOnly<Temp>(),ComponentType.ReadOnly<Deleted>()}});
+            infoQuery=GetEntityQuery(ComponentType.ReadOnly<InfoviewData>(),ComponentType.ReadOnly<PrefabData>());
+            registry=new SchoolRegistry(EntityManager,names,schoolQuery);
+            coverage=new CoverageController(EntityManager,edgeQuery,nodeQuery,homeQuery);
+            AddBinding(labelsBinding=new ValueBinding<string>(Group,"Labels","[]"));
+            AddBinding(hudBinding=new ValueBinding<string>(Group,"Hud","{}"));
+            AddBinding(filterBinding=new ValueBinding<int>(Group,"FilterMask",(int)SchoolFilter.All));
+            AddBinding(educationBinding=new ValueBinding<bool>(Group,"EducationActive",false));
+            AddBinding(new TriggerBinding<int>(Group,"ToggleFilter",ToggleFilter));
+            AddBinding(new TriggerBinding<string>(Group,"PanelProbe",PanelProbe));
+            Mod.Log.Info("AST bindings registered.");
+        }
+        protected override void OnGamePreload(Purpose purpose,GameMode gameMode)
+        {
+            base.OnGamePreload(purpose,gameMode);
+            ready=false;ResetWorld();
+        }
+        protected override void OnGameLoadingComplete(Purpose purpose,GameMode gameMode)
+        {
+            base.OnGameLoadingComplete(purpose,gameMode);
+            ready=gameMode==GameMode.Game;
+            ResetWorld();
+            if(ready)ResolveEducation();
+        }
+        private void ResetWorld()
+        {
+            registry?.Reset();coverage?.Stop();
+            education=null;loggedInfo=false;
+            selected=Entity.Null;placement=SchoolTier.None;mode=AstMode.Off;
+            nextSchoolRefresh=nextResidences=nextLabel=0;
+            residenceShades.Clear();missingHomes=totalStudents=0;
+            lastContext="";lastFault="";
+            filters=SchoolFilter.All;
+            filterBinding?.Update((int)filters);
+            PublishOff();
+        }
+        private void ToggleFilter(int bit)
+        {
+            if(bit!=1&&bit!=2&&bit!=4)return;
+            var next=(SchoolFilter)(((int)filters^bit)&(int)SchoolFilter.All);
+            if(next==filters)return;
+            filters=next;filterBinding.Update((int)filters);
+            nextResidences=nextLabel=0;
+        }
+        private void PanelProbe(string message)
+        {
+            if(message=="mounted") { panelConnected=true;Mod.Log.Info("AST education panel mounted."); }
+            else if(message=="missing"||message=="not-mounted"){panelConnected=false;Mod.Log.Warn("AST native Education UI extension "+message+"; inspect UI module registry.");}
+        }
+        private void ResolveEducation()
+        {
+            if(education!=null)return;
+            // This is a proposed INTERNAL prefab ID, not translated text.
+            // If it is absent on this game build, log exact available IDs and fail closed.
+            if(prefabs.TryGetPrefab(new PrefabID(nameof(InfoviewPrefab),"Education"),out PrefabBase p)&&p is InfoviewPrefab view)
+            {education=view;Mod.Log.Info("AST education infoview resolved: "+view.name);return;}
+            if(loggedInfo)return;loggedInfo=true;
+            var ids=new List<string>();
+            using(var entities=infoQuery.ToEntityArray(Unity.Collections.Allocator.Temp))
+                foreach(var e in entities)
+                    if(prefabs.TryGetPrefab(EntityManager.GetComponentData<PrefabData>(e),out PrefabBase candidate))
+                        ids.Add(candidate.name);
+            Mod.Log.Warn("AST Education infoview ID not found. Available: "+string.Join(", ",ids));
+        }
+        private SchoolTier PlacementTier()
+        {
+            if(!(tools.activeTool is ObjectToolSystem objectTool) ||
+                objectTool.actualMode!=ObjectToolSystem.Mode.Create||objectTool.isUpgradeMode)return SchoolTier.None;
+            var active=tools.activePrefab;
+            if(active==null||!prefabs.TryGetEntity(active,out var p)||!EntityManager.Exists(p)||
+                EntityManager.HasComponent<ServiceUpgradeData>(p))return SchoolTier.None;
+            return registry.PrefabTier(p);
+        }
+        [Preserve] protected override void OnUpdate()
+        {
+            if(!Mod.Loaded||!ready||tools.actionMode!=GameMode.Game)
+            {if(mode!=AstMode.Off){coverage.Stop();residenceShades.Clear();mode=AstMode.Off;} PublishOff();return;}
+            try
+            {
+                double now=Time.realtimeSinceStartupAsDouble;
+                ResolveEducation();
+                bool edu=education!=null&&tools.activeInfoview==education;
+                var currentTier=PlacementTier();
+                bool showStats=edu||currentTier!=SchoolTier.None;
+                if(now>=nextSchoolRefresh||(showStats&&mode==AstMode.Off))
+                {
+                    registry.Refresh(true,showStats);
+                    nextSchoolRefresh=now+(showStats?1:3);
+                }
+                var selectedEntity=tools.selected;
+                bool hasSchool=registry.Schools.TryGetValue(selectedEntity,out var school)&&registry.Valid(selectedEntity);
+                AstMode next=SchoolPolicy.Context(true,edu,currentTier,hasSchool);
+                if(next!=mode||selected!=selectedEntity||currentTier!=placement)
+                {
+                    if(mode==AstMode.Placement&&next!=AstMode.Placement)coverage.Stop();
+                    residenceShades.Clear();missingHomes=totalStudents=0;
+                    nextResidences=nextLabel=0;
+                }
+                mode=next;placement=currentTier;selected=selectedEntity;
+                string context=$"{mode}|{placement}|{(hasSchool?selected.Index:-1)}";
+                if(lastContext!=context)
+                {lastContext=context;Mod.Log.Info("AST context: "+context);}
+                if(educationBinding.value!=edu)educationBinding.Update(edu);
+                if(mode==AstMode.Off){PublishOff();return;}
+
+                if(mode==AstMode.Selected&&hasSchool&&SchoolPolicy.Visible(school.Tier,filters))
+                {
+                    if(now>=nextResidences)
+                    {
+                        var counts=registry.StudentHomes(school,out missingHomes,out totalStudents);
+                        var marks=new List<Shade>(counts.Count);
+                        foreach(var kv in counts)
+                        {
+                            if(!registry.Valid(kv.Key))continue;
+                            var position=EntityManager.GetComponentData<Transform>(kv.Key).m_Position;
+                            marks.Add(new Shade(position,7f,SchoolPolicy.ResidenceAlpha(kv.Value)));
+                        }
+                        residenceShades=marks;nextResidences=now+.8;
+                    }
+                }
+                else { residenceShades.Clear();missingHomes=totalStudents=0; }
+
+                int threshold=Mod.Settings?.CoverageExclusionPercent??SchoolPolicy.DefaultThreshold;
+                if(mode==AstMode.Placement)
+                    coverage.Tick(now,CoverageRequest.Make(registry.Schools.Values,placement,threshold));
+
+                if(now>=nextLabel)
+                {
+                    PublishLabels(edu?filters:SchoolFilter.All);
+                    nextLabel=now+.045;
+                }
+                var hud=new HudDto{mode=(int)mode,tier=(int)(mode==AstMode.Placement?placement:hasSchool?school.Tier:SchoolTier.None),
+                    education=edu,panelConnected=panelConnected,threshold=threshold,
+                    state=(int)(mode==AstMode.Placement?coverage.State:CoverageState.Ready),
+                    eligible=coverage.Result?.EligibleSchools??0,total=coverage.Result?.TotalSchools??0,
+                    missing=(coverage.Result?.UnknownSchools??0)+(coverage.Result?.MissingSchoolAccess??0)+(coverage.Result?.MissingHomeAccess??0),
+                    unreachable=coverage.Result?.Unreachable??0,students=totalStudents,unknownHomes=missingHomes,
+                    selectedName=mode==AstMode.Selected&&hasSchool&&SchoolPolicy.Visible(school.Tier,filters)?names.GetRenderedLabelName(selected):null};
+                UpdateHud(JsonConvert.SerializeObject(hud));
+            }
+            catch(Exception error)
+            {
+                // No repeated error storms, stale overlay or writes after an unexpected SDK incompatibility.
+                string key=error.GetType().FullName+":"+error.Message;
+                if(lastFault!=key){lastFault=key;Mod.Log.Error(error);}
+                coverage.Stop();residenceShades.Clear();mode=AstMode.Off;
+                ready=false;PublishOff();
+            }
+        }
+        private void PublishLabels(SchoolFilter filter)
+        {
+            var camera=CameraProjection.Camera;
+            if(camera==null){UpdateLabels("[]");return;}
+            var matrix=CameraProjection.Matrix(camera);
+            var rows=new List<LabelDto>();
+            foreach(var row in registry.Schools.Values)
+            {
+                if(!SchoolPolicy.Visible(row.Tier,filter)||!registry.Valid(row.Entity))continue;
+                var p=row.Position; p.y+=row.MarkerHeight;
+                if(!CameraProjection.TryProject(matrix,p,out float x,out float y))continue;
+                rows.Add(new LabelDto{id=row.Entity.Index+":"+row.Entity.Version,tier=(int)row.Tier,
+                    students=row.Students,capacity=row.Capacity,ratio=SchoolPolicy.Occupancy(row.Students,row.Capacity),
+                    x=x,y=y,selected=mode==AstMode.Selected&&selected==row.Entity});
+            }
+            // Retain selected labels and suppress extreme overlap. CSS uses percentages rather than
+            // physical pixels, avoiding DPI inconsistency between Unity and Gameface.
+            rows.Sort((a,b)=>
+            {
+                int c=b.selected.CompareTo(a.selected);
+                return c!=0?c:string.CompareOrdinal(a.id,b.id);
+            });
+            var cells=new HashSet<(int,int)>();
+            var visible=new List<LabelDto>();
+            foreach(var row in rows)
+            {
+                var cell=((int)(row.x*22),(int)(row.y*27));
+                if(cells.Add(cell))visible.Add(row);
+            }
+            UpdateLabels(JsonConvert.SerializeObject(visible));
+        }
+        private void UpdateLabels(string value)
+        {if(value!=lastLabels){lastLabels=value;labelsBinding?.Update(value);}}
+        private void UpdateHud(string value)
+        {if(value!=lastHud){lastHud=value;hudBinding?.Update(value);}}
+        private void PublishOff()
+        {
+            UpdateLabels("[]");UpdateHud("{}");
+            if(educationBinding!=null&&educationBinding.value)educationBinding.Update(false);
+        }
+        [Preserve] protected override void OnDestroy()
+        {
+            coverage?.Dispose();registry?.Reset();residenceShades.Clear();
+            base.OnDestroy();
+        }
+    }
+}

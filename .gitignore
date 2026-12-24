@@ -1,0 +1,9 @@
+bin/
+obj/
+**/bin/
+**/obj/
+UI/node_modules/
+UI/dist/
+*.user
+*.suo
+.vs/

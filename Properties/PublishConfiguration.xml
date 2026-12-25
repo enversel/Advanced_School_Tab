@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Publish>
+  <!-- Leave ModId empty ONLY for the first publication. Record the assigned ID before publishing any update. -->
+  <ModId Value="" />
+  <DisplayName Value="Advanced School Tab" />
+  <ShortDescription Value="See school capacity, student residences and predicted school accessibility before building. No extra toolbar button." />
+  <LongDescription><![CDATA[
+# Advanced School Tab
+
+**Stop guessing where to build your next school. 🎓**
+
+Open the Education infoview to see which schools are filling up, where students live, and where another school could make a difference. No extra toolbar button!
+
+- 🏫 School icons, names, enrollment, effective capacity and occupancy charts; same-type groups when zoomed out.
+- 🏷️ New schools automatically take their street's name with numbered duplicates.
+- 👥 Select a school to see where its enrolled students live.
+- 📍 Preview a new school's impact before construction.
+
+**Blue bars** = current road accessibility. **Green segments** = predicted improvement. **Red outlines** = estimated seat shortage.
+
+Filter school types and customize the elementary/high school exclusion threshold (default 95%) and commute limits (4/4/8 km). Reset to defaults anytime.
+
+Road accessibility is estimated using the car-road network; seat shortages are based on known enrolled students. AST does not change actual student assignments or routes. No required mods.
+
+---
+
+## 한국어
+
+**학교, 이제 감으로 짓지 마세요! 🎓**
+
+교육 정보 탭에서 학교별 학생 수와 포화도를 확인하고, 새 학교를 어디에 지을지 계획하세요. 별도의 모드 버튼은 필요 없습니다.
+
+- 🏫 학교급별 아이콘, 학교 이름, 재학생/정원(증축 포함), 포화도 및 줌에 따른 그룹화.
+- 🏷️ 신규 학교에 도로 이름과 순번 자동 부여.
+- 👥 선택한 학교의 실제 재학생 거주지 표시.
+- 📍 건설 전 새 학교의 예상 접근성 개선 확인.
+
+**파랑**: 현재 자동차도로 접근성 · **초록**: 배치 예상 개선분 · **빨간 테두리**: 예상 정원 부족.
+
+학교급 필터, 초·고등학교 포화 제외율(기본 95%), 통학 거리 한계(4/4/8km), 기본값 재설정 지원.
+
+실제 게임 학생 배정과 통학 경로를 변경하지 않으며, 정원 부족은 확인된 재학생을 기반으로 한 추정치입니다. 별도 필수 모드 없음.
+
+---
+
+10 languages: English, Korean, German, Spanish, French, Japanese, Polish, Brazilian Portuguese, Russian, Simplified Chinese.
+
+GPL-3.0 · Source and feedback: https://github.com/enversel/Advanced_School_Tab
+]]></LongDescription>
+  <Thumbnail Value="Properties/Thumbnail.png" />
+  <Tag Value="Code Mod" />
+  <ModVersion Value="0.1.0" />
+  <GameVersion Value="1.7.0f1" />
+  <ChangeLog Value="Initial release: passive Education infoview, school labels, road-based accessibility and placement forecasts, capacity estimates, and ten-language localization." />
+  <ExternalLink Type="github" Url="https://github.com/enversel/Advanced_School_Tab" />
+  <Disclosure>AI assistance was used to develop and review the mod, create supporting artwork, and prepare documentation and translations.</Disclosure>
+</Publish>

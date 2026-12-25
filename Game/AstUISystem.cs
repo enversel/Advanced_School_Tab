@@ -181,7 +181,7 @@ namespace AdvancedSchoolTab
             {if(mode!=AstMode.Off){coverage.Stop();residenceShades.Clear();mode=AstMode.Off;} PublishOff();return;}
             try
             {
-                double now=Time.realtimeSinceStartupAsDouble;
+                double now=UnityEngine.Time.realtimeSinceStartupAsDouble;
                 ResolveEducation();
                 bool edu=education!=null&&tools.activeInfoview==education;
                 var currentTier=PlacementTier();

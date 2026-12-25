@@ -83,6 +83,21 @@ static class Program
         try { net.ToSchools(new[]{new Access(0,60)},cancel); Check(false,"cancel"); }
         catch(OperationCanceledException){Check(true,"cancel");}
         TestCapacityAllocation();
+        Check(CapacityAdjustmentPolicy.Next(1600,1)==1700,"manual plus 100");
+        Check(CapacityAdjustmentPolicy.Next(1600,-1)==1500,"manual minus 100");
+        Check(CapacityAdjustmentPolicy.Next(300,-1)==250,"minimum endpoint");
+        Check(CapacityAdjustmentPolicy.Next(9950,1)==10000,"maximum endpoint");
+        Check(CapacityAdjustmentPolicy.Next(250,-1)==250&&CapacityAdjustmentPolicy.Next(10000,1)==10000,"range limits");
+        Check(CapacityAdjustmentPolicy.Next(17500,-1)==10000&&CapacityAdjustmentPolicy.Next(17500,1)==17500,"vanilla oversized first step");
+        Check(CapacityAdjustmentPolicy.Next(200,1)==300&&CapacityAdjustmentPolicy.Next(200,-1)==200,"vanilla small first step");
+        Check(CapacityAdjustmentPolicy.Next(1600,0)==1600,"invalid direction");
+        Check(CapacityAdjustmentPolicy.Offset(1600,2000)==400,"per-building delta");
+        Check(CapacityAdjustmentPolicy.Effective(2100,400)==2500,"physical upgrade changes baseline");
+        Check(CapacityAdjustmentPolicy.Effective(500,-600)==250,"negative delta clamp");
+        Equal(1.25,CapacityAdjustmentPolicy.CostMultiplier(1600,2000),"upkeep proportion");
+        Equal(.5,CapacityAdjustmentPolicy.CostMultiplier(1600,800),"upkeep decrease");
+        Check(!CapacityAdjustmentPolicy.SafeAutomatic(1500,1400)&&CapacityAdjustmentPolicy.SafeAutomatic(1500,1600),"preserve enrolled");
+        Check(!CapacityAdjustmentPolicy.SafeAutomatic(11000,10000),"above cap skip automation");
         Console.WriteLine($"AST core: {count} checks passed.");
     }
 

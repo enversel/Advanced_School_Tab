@@ -122,3 +122,32 @@ test("numbers follow selected game locale independently of browser locale",()=>{
   assert.equal(p.localePercent(95,"fr-FR"),"95\u00a0%");
   assert.equal(p.localePercent(95,"pl-PL"),"95%");
 });
+
+test("capacity actions enforce identity, range, independent recommendation and upkeep",()=>{
+  const l={id:"8:9",tier:1,x:.55,y:.5,students:100,capacity:1500,baseCapacity:1000,recommendedCapacity:1800,ratio:.1,selected:false,capacityEditable:true};
+  assert.equal(p.adjustmentPayload(l,-1),"8:9|-1");
+  assert.equal(p.adjustmentPayload(l,1),"8:9|+1");
+  assert.equal(p.adjustmentPayload({...l,capacity:250},-1),null);
+  assert.equal(p.adjustmentPayload({...l,capacity:10000},1),null);
+  assert.equal(p.adjustmentPayload({...l,id:"cluster:8:9|1:2"},1),null);
+  assert.equal(p.adjustmentPayload({...l,capacityEditable:false},1),null);
+  assert.equal(p.canOptimizeSchool(l),true);assert.equal(p.capacityCostPercent(l),180);
+  assert.equal(p.canOptimizeSchool({...l,recommendedCapacity:10001}),false);
+  assert.equal(p.capacityCostPercent({...l,baseCapacity:0}),null);
+  assert.equal(p.labelWidth(l,true,false),p.editableBadgeWidth);
+  assert.equal(p.labelWidth(l,true,true),p.badgeWidth);
+});
+test("optimization panel protects map labels and picker can decluster individual schools",()=>{
+  const l={id:"1:2",tier:1,x:.55,y:.5,capacity:1000,recommendedCapacity:2000,capacityEditable:true,ratio:.5,students:500,selected:false};
+  const panel=p.optimizationPanelRect(2048,864,1);
+  const underPanel={...l,id:"8:2",x:(panel.left+10)/2048,y:(panel.top+10)/864};
+  const schools=[l,{...l,id:"3:4",x:.555},underPanel];
+  const normal=p.layoutLabels(schools,2048,864,1,true,false,0,true,false);
+  assert.equal(normal.length,1);assert.equal(normal[0].label.count,2);
+  const individual=p.layoutLabels(schools,2048,864,1,true,false,0,true,true);
+  assert.equal(individual.length,2);assert.ok(individual.every(x=>!x.label.count));
+  assert.ok(individual.every(x=>!overlap(x.rect,panel)));
+  assert.equal(p.layoutOptimizationTargets(individual,2048,864,1).length,0);
+  const isolated=p.layoutLabels([l],2048,864,1,true,false,0,true,true);
+  assert.equal(p.layoutOptimizationTargets(isolated,2048,864,1).length,1);
+});

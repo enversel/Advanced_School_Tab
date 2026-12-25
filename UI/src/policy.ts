@@ -1,8 +1,10 @@
 export type Label = { id:string; name?:string|null; tier:number; students:number|null; capacity:number|null;
-  ratio:number|null; x:number; y:number; selected:boolean; count?:number };
+  ratio:number|null; x:number; y:number; selected:boolean; count?:number; recommendedCapacity?:number|null; baseCapacity?:number|null;
+  upkeepPercent?:number|null; capacityEditable?:boolean; groundX?:number|null; groundY?:number|null };
 export type Hud = { mode?:number; tier?:number; threshold?:number; state?:number; eligible?:number;
   total?:number; missing?:number; unreachable?:number; students?:number; unknownHomes?:number;
-  education?:boolean; panelConnected?:boolean; selectedName?:string|null; preview?:number; capacityReady?:boolean; missingDemand?:number; maxDistance?:number };
+  education?:boolean; panelConnected?:boolean; selectedName?:string|null; preview?:number; capacityReady?:boolean; missingDemand?:number; maxDistance?:number;
+  optimizationReady?:boolean; optimizationStatus?:string; optimizationCount?:number; optimizationExpected?:number };
 export const filterBits = [1,2,4] as const;
 export function toggle(mask:number,bit:number):number { return (mask^bit)&7; }
 export function parse<T>(value:string, fallback:T):T {
@@ -34,7 +36,31 @@ export function labelText(students:number|null, capacity:number|null,locale="en-
   return (students===null?"?":localeInt(students,locale))+" / "+(capacity===null?"?":localeInt(capacity,locale));
 }
 
-export const badgeWidth=184, badgeHeight=70, compactSize=30, barWidth=32, barHeight=8;
+export const badgeWidth=184, editableBadgeWidth=240, badgeHeight=70, compactSize=30, barWidth=32, barHeight=8;
+export const optimizationWidth=296, optimizationHeight=214;
+export const minCapacity=250,maxCapacity=10000,capacityStep=100;
+// The backend must independently re-check id index+version, mode, capacity,
+// and recommendation at trigger dispatch. Never send a synthetic cluster id.
+export function editableSchool(l:Label):boolean {
+  return l.capacityEditable===true && (l.count??1)===1 && /^\d+:\d+$/.test(l.id) &&
+    typeof l.capacity==="number"&&Number.isInteger(l.capacity)&&l.capacity>=0;
+}
+export function adjustmentPayload(l:Label,direction:-1|1):string|null {
+  if(!editableSchool(l))return null;
+  if(direction<0&&l.capacity!<=minCapacity||direction>0&&l.capacity!>=maxCapacity)return null;
+  return l.id+"|"+(direction>0?"+1":"-1");
+}
+export function canOptimizeSchool(l:Label):boolean {
+  return editableSchool(l)&&typeof l.recommendedCapacity==="number"&&
+    Number.isInteger(l.recommendedCapacity)&&l.recommendedCapacity>=minCapacity&&l.recommendedCapacity<=maxCapacity;
+}
+export function capacityCostPercent(l:Label):number|null {
+  return canOptimizeSchool(l)&&typeof l.baseCapacity==="number"&&Number.isFinite(l.baseCapacity)&&l.baseCapacity>0
+    ?Math.round(l.recommendedCapacity!/l.baseCapacity*100):null;
+}
+export function labelWidth(l:Label,education:boolean,placement:boolean):number{
+  return education&&!placement&&editableSchool(l)?editableBadgeWidth:badgeWidth;
+}
 export function percent(ratio:number|null):number|null{
   return ratio==null||!Number.isFinite(ratio)?null:Math.max(0,Math.round(ratio*100));
 }
@@ -42,7 +68,13 @@ export type Rect={left:number;top:number;right:number;bottom:number};
 export type PlacedLabel={label:Label;compact:boolean;rect:Rect;anchorX:number;anchorY:number};
 export type CoverageBar=[string,number,number,number,number?,boolean?]; // id, projected x/y, base fill, forecast fill, shortage
 const intersects=(a:Rect,b:Rect)=>a.left<b.right&&b.left<a.right&&a.top<b.bottom&&b.top<a.bottom;
-function metrics(width:number,height:number,rem:number,education:boolean,placement:boolean,panelRight=0){
+export function optimizationPanelRect(width:number,height:number,rem:number):Rect {
+  const scale=Math.min(4,Math.max(.25,rem||1));
+  const right=width-Math.max(width*.025,44*scale)-8*scale;
+  const top=Math.max(height*.052,52*scale)+8*scale;
+  return {left:right-optimizationWidth*scale,right,top,bottom:top+optimizationHeight*scale};
+}
+function metrics(width:number,height:number,rem:number,education:boolean,placement:boolean,panelRight=0,optimization=false){
   const scale=Math.min(4,Math.max(.25,rem||1));
   const w=Math.max(1,width),h=Math.max(1,height);
   const left=education?Math.max(w*.25,Math.min(w*.60,panelRight+8*scale),Math.min(w*.6,480*scale)):Math.max(w*.065,118*scale);
@@ -53,6 +85,7 @@ function metrics(width:number,height:number,rem:number,education:boolean,placeme
     {left:0,top:0,right:left,bottom:h},{left:0,top:0,right:w,bottom:top},
     {left:w-right,top:0,right:w,bottom:h},{left:0,top:h-bottom,right:w,bottom:h}
   ];
+  if(optimization)protectedRects.push(optimizationPanelRect(w,h,scale));
   if(placement){
     protectedRects.push({left:w*.24,top:h*.68,right:w*.76,bottom:h});
     protectedRects.push({left:w-Math.max(w*.17,330*scale),top:h-Math.max(h*.24,230*scale),right:w,bottom:h});
@@ -72,8 +105,8 @@ function aggregate(members:Label[]):Label {
     x:members.reduce((n,l)=>n+l.x,0)/members.length,y:members.reduce((n,l)=>n+l.y,0)/members.length,
     selected:members.some(l=>l.selected)};
 }
-export function layoutLabels(labels:Label[],width:number,height:number,rem:number,education:boolean,placement:boolean,panelRight=0):PlacedLabel[]{
-  const {w,h,scale,protectedRects}=metrics(width,height,rem,education,placement,panelRight);
+export function layoutLabels(labels:Label[],width:number,height:number,rem:number,education:boolean,placement:boolean,panelRight=0,optimization=false,individual=false):PlacedLabel[]{
+  const {w,h,scale,protectedRects}=metrics(width,height,rem,education,placement,panelRight,optimization);
   const anchors=labels.filter(validLabel)
     .filter(l=>!protectedRects.some(r=>intersects(r,rectAt(w*l.x,h*l.y,1,1,0))))
     .sort((a,b)=>a.id.localeCompare(b.id));
@@ -86,7 +119,7 @@ export function layoutLabels(labels:Label[],width:number,height:number,rem:numbe
   for(const label of anchors){
     let best:Label[]|undefined,dist=Infinity;
     for(const group of groups){
-      if(group[0].tier!==label.tier||!group.every(l=>close(l,label)))continue;
+      if(individual||group[0].tier!==label.tier||!group.every(l=>close(l,label)))continue;
       const centre=aggregate(group);
       const d=(w*(label.x-centre.x))**2+(h*(label.y-centre.y))**2;
       if(d<dist){dist=d;best=group;}
@@ -104,7 +137,7 @@ export function layoutLabels(labels:Label[],width:number,height:number,rem:numbe
   const ordered=badges.filter(l=>l.selected);
   while(queues.some(q=>q.length))for(const q of queues)if(q.length)ordered.push(q.shift()!);
   const placed:PlacedLabel[]=[];
-  const getRect=(x:number,y:number,compact:boolean)=>rectAt(x,y,(compact?compactSize:badgeWidth)*scale,
+  const getRect=(label:Label,x:number,y:number,compact:boolean)=>rectAt(x,y,(compact?compactSize:labelWidth(label,education,placement))*scale,
     (compact?compactSize:badgeHeight)*scale,4*scale);
   // Offsets in measured rem units, ordered by Euclidean displacement. Full
   // cards get enough room for a second row/column, compact pins stay close.
@@ -124,7 +157,7 @@ export function layoutLabels(labels:Label[],width:number,height:number,rem:numbe
   function find(label:Label,anchorX:number,anchorY:number,compact:boolean,ignore?:PlacedLabel):PlacedLabel|undefined{
     for(const [dx,dy] of compact?compactOffsets:fullOffsets){
       const x=anchorX*w+dx*scale,y=anchorY*h+dy*scale;
-      const rect=getRect(x,y,compact);
+      const rect=getRect(label,x,y,compact);
       if(protectedRects.some(r=>intersects(r,rect))||
         placed.some(p=>p!==ignore&&intersects(p.rect,rect)))continue;
       return {label:{...label,x:x/w,y:y/h},compact,rect,anchorX,anchorY};
@@ -148,8 +181,8 @@ export function layoutLabels(labels:Label[],width:number,height:number,rem:numbe
   }
   return placed;
 }
-export function layoutBars(bars:CoverageBar[],labels:PlacedLabel[],width:number,height:number,rem:number,education:boolean,panelRight=0):CoverageBar[]{
-  const {w,h,scale,protectedRects}=metrics(width,height,rem,education,true,panelRight);
+export function layoutBars(bars:CoverageBar[],labels:PlacedLabel[],width:number,height:number,rem:number,education:boolean,panelRight=0,optimization=false):CoverageBar[]{
+  const {w,h,scale,protectedRects}=metrics(width,height,rem,education,true,panelRight,optimization);
   const bw=barWidth*scale,bh=barHeight*scale,cellW=bw+4*scale,cellH=bh+4*scale;
   const grid=new Map<string,Rect[]>();
   const result:CoverageBar[]=[];
@@ -173,4 +206,27 @@ export function layoutBars(bars:CoverageBar[],labels:PlacedLabel[],width:number,
     result.push(b);
   }
   return result;
+}
+
+
+// A small clickable patch at an isolated projected school roof. Never use a
+// full-screen pointer-events layer. Avoid ambiguous anchors or existing UI and
+// labels; cards/pins remain the precise selection surface when roofs overlap.
+export type OptimizationTarget={label:Label;rect:Rect};
+export function layoutOptimizationTargets(placed:PlacedLabel[],width:number,height:number,rem:number,panelRight=0):OptimizationTarget[]{
+  const {w,h,scale,protectedRects}=metrics(width,height,rem,true,false,panelRight,true);
+  const r=20*scale;
+  const candidates=placed.filter(p=>canOptimizeSchool(p.label)).map(p=>{
+    const ax=p.anchorX*w,ay=p.anchorY*h;
+    // Optional ground projection broadens the rooftop patch toward the actual
+    // school when closely zoomed. Limit its extent and reject conflicts below.
+    const gx=typeof p.label.groundX==="number"&&Number.isFinite(p.label.groundX)&&p.label.groundX>=0&&p.label.groundX<=1?
+      ax+Math.max(-2*r,Math.min(2*r,p.label.groundX*w-ax)):ax;
+    const gy=typeof p.label.groundY==="number"&&Number.isFinite(p.label.groundY)&&p.label.groundY>=0&&p.label.groundY<=1?
+      ay+Math.max(-r,Math.min(4*r,p.label.groundY*h-ay)):ay;
+    return {label:p.label,rect:{left:Math.min(ax,gx)-r,right:Math.max(ax,gx)+r,top:Math.min(ay,gy)-r*.25,bottom:Math.max(ay,gy)+r*1.25}};
+  });
+  return candidates.filter((c,i)=>!protectedRects.some(x=>intersects(c.rect,x))&&
+    !placed.some(p=>p.label.id!==c.label.id&&intersects(c.rect,p.rect))&&
+    !candidates.some((x,j)=>j!==i&&intersects(c.rect,x.rect)));
 }

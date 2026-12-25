@@ -10,7 +10,7 @@ namespace AdvancedSchoolTab
         internal static readonly ILog Log = LogManager.GetLogger("AdvancedSchoolTab.Mod").SetShowsErrorsInUI(false);
         internal static Setting Settings { get; private set; }
         internal static bool Loaded { get; private set; }
-        internal static System.Action RestoreSchoolMarkers;
+        internal static System.Action RestoreSchoolMarkers, RestoreCapacityCorrections;
 
         public void OnLoad(UpdateSystem updateSystem)
         {
@@ -20,15 +20,19 @@ namespace AdvancedSchoolTab
             Locale.Register(Settings);
             Loaded = true;
             updateSystem.UpdateAt<AstUISystem>(SystemUpdatePhase.UIUpdate);
+            updateSystem.UpdateBefore<AstCapacitySystem,AstUISystem>(SystemUpdatePhase.UIUpdate);
+            updateSystem.UpdateAt<AstCapacitySystem>(SystemUpdatePhase.PreTool);
+            updateSystem.UpdateBefore<AstCapacityBeforeSave,Game.Serialization.BeginPrefabSerializationSystem>(SystemUpdatePhase.Serialize);
             // Overlay buffer writers must run before the renderer consumes their commands.
             updateSystem.UpdateAt<AstOverlaySystem>(SystemUpdatePhase.UIUpdate);
-            Log.Info("AST 0.1.0 loaded; passive education context, no toolbar button.");
+            Log.Info("AST capacity optimization test candidate loaded; passive education context.");
         }
 
         public void OnDispose()
         {
             Loaded = false;
             RestoreSchoolMarkers?.Invoke(); RestoreSchoolMarkers=null;
+            RestoreCapacityCorrections?.Invoke();RestoreCapacityCorrections=null;
             Settings?.UnregisterInOptionsUI();
             Settings = null;
             Log.Info("AST disposed.");

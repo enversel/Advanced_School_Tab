@@ -85,6 +85,124 @@ namespace AdvancedSchoolTab.Core
             return new Result(this, dist, along);
         }
 
+        public readonly struct SchoolAccess
+        {
+            public readonly int SchoolIndex;
+            public readonly Access Access;
+            public SchoolAccess(int schoolIndex, Access access) { SchoolIndex=schoolIndex; Access=access; }
+        }
+
+        public readonly struct NearestSchool
+        {
+            public readonly int SchoolIndex;
+            public readonly double Distance;
+            public NearestSchool(int schoolIndex,double distance) { SchoolIndex=schoolIndex; Distance=distance; }
+            public static NearestSchool None => new NearestSchool(-1,double.PositiveInfinity);
+        }
+
+        // Labeled, reverse, multi-source Dijkstra. Every education tier needs only
+        // one traversal. Direct access on the same directed arc is considered
+        // before continuing to the far endpoint. School index resolves exact ties.
+        public NearestResult ToNearestSchools(IEnumerable<SchoolAccess> schools, int maxDistance,
+            CancellationToken cancel=default)
+        {
+            cancel.ThrowIfCancellationRequested();
+            int cutoff=SchoolPolicy.ClampRoadDistance(maxDistance);
+            var best=new NearestSchool[NodeCount];
+            for(int i=0;i<best.Length;i++)best[i]=NearestSchool.None;
+            var along=new Dictionary<int,List<SchoolAccess>>();
+            var heap=new MinHeap();
+            void Seed(int node,NearestSchool candidate)
+            {
+                if(candidate.Distance>=cutoff || !Better(candidate,best[node]))return;
+                best[node]=candidate;heap.Push(node,candidate.Distance);
+            }
+            foreach(var s in schools)
+            {
+                cancel.ThrowIfCancellationRequested();
+                if(s.SchoolIndex<0||!Valid(s.Access))continue;
+                var access=s.Access;
+                var arc=arcs[access.ArcIndex];
+                if(!along.TryGetValue(access.ArcIndex,out var list))along[access.ArcIndex]=list=new List<SchoolAccess>();
+                list.Add(s);
+                Seed(arc.From,new NearestSchool(s.SchoolIndex,access.Offset));
+                if(access.Offset==arc.Metres)Seed(arc.To,new NearestSchool(s.SchoolIndex,0));
+            }
+            foreach(var targets in along.Values)targets.Sort((a,b)=>
+            {
+                int c=a.Access.Offset.CompareTo(b.Access.Offset);
+                return c!=0?c:a.SchoolIndex.CompareTo(b.SchoolIndex);
+            });
+            int visited=0;
+            while(heap.Count>0)
+            {
+                if((visited++&1023)==0)cancel.ThrowIfCancellationRequested();
+                var item=heap.Pop();
+                var label=best[item.Node];
+                if(item.Cost!=label.Distance)continue;
+                var ins=incoming[item.Node];
+                if(ins==null)continue;
+                foreach(int index in ins)
+                {
+                    var a=arcs[index];
+                    Seed(a.From,new NearestSchool(label.SchoolIndex,label.Distance+a.Metres));
+                }
+            }
+            return new NearestResult(this,best,along,cutoff);
+        }
+
+        private static bool Better(NearestSchool a,NearestSchool b)
+            => a.SchoolIndex>=0 && (a.Distance<b.Distance ||
+                (a.Distance==b.Distance && (b.SchoolIndex<0||a.SchoolIndex<b.SchoolIndex)));
+
+        public sealed class NearestResult
+        {
+            private readonly DirectedNetwork network;
+            private readonly NearestSchool[] labels;
+            private readonly Dictionary<int,List<SchoolAccess>> offsets;
+            private readonly int cutoff;
+            internal NearestResult(DirectedNetwork network,NearestSchool[] labels,
+                Dictionary<int,List<SchoolAccess>> offsets,int cutoff)
+            {this.network=network;this.labels=labels;this.offsets=offsets;this.cutoff=cutoff;}
+
+            public NearestSchool From(Access home)
+            {
+                if(!network.Valid(home))return NearestSchool.None;
+                var arc=network.arcs[home.ArcIndex];
+                var next=labels[arc.To];
+                var best=next.SchoolIndex<0?NearestSchool.None:
+                    new NearestSchool(next.SchoolIndex,arc.Metres-home.Offset+next.Distance);
+                if(home.Offset==0 && Better(labels[arc.From],best))best=labels[arc.From];
+                if(offsets.TryGetValue(home.ArcIndex,out var targets))
+                {
+                    int lo=0,hi=targets.Count;
+                    while(lo<hi)
+                    {
+                        int mid=(lo+hi)/2;
+                        if(targets[mid].Access.Offset<home.Offset)lo=mid+1;
+                        else hi=mid;
+                    }
+                    if(lo<targets.Count)
+                    {
+                        var target=targets[lo];
+                        var direct=new NearestSchool(target.SchoolIndex,target.Access.Offset-home.Offset);
+                        if(Better(direct,best))best=direct;
+                    }
+                }
+                return CapacityOptimization.ValidDistance(best.Distance,cutoff)?best:NearestSchool.None;
+            }
+            public NearestSchool From(IEnumerable<Access> homes)
+            {
+                var best=NearestSchool.None;
+                foreach(var access in homes)
+                {
+                    var nearest=From(access);
+                    if(Better(nearest,best))best=nearest;
+                }
+                return best;
+            }
+        }
+
         public sealed class Result
         {
             private readonly DirectedNetwork network;

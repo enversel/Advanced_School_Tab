@@ -125,3 +125,25 @@ Get-Content $log -Tail 250
 - 옵션 네 값을 기본값과 다르게 바꾸고 하단의 기본값으로 재설정 버튼 클릭: 95 / 4000 / 4000 / 8000이 즉시 표시되는지 및 설정 재진입·게임 재시작 후 저장되는지 확인. 교육 건물 배치 범례와 거리 막대도 기본값에 맞춰 갱신되어야 한다.
 - 한국어·영어로 교육 탭, 3개 필터, 학교 라벨, 배치 범례, 옵션 및 새 학교 자동 명명을 확인. 다른 8개 언어에서도 옵션·레이블·범례·번호 문법이 현지화되고 길거나 비라틴 문자가 잘리지 않는지 확인. 언어 변경 시 기존 저장된 학교 이름은 유지한다.
 - b524e72는 사용자 실게임 5개 항목 통과. 이 배포 후보의 새 버튼과 현지화는 별도 게임 검증이 필요하다.
+
+## Capacity optimization test candidate (main)
+
+Do **not** publish this build to PDX until the in-game test matrix in
+[docs/CAPACITY_OPTIMIZATION.md](docs/CAPACITY_OPTIMIZATION.md) passes. Existing PDX
+0.1.0 remains unchanged. Close the game and use a copied save.
+
+After pulling main, run these additional independent fixtures before the actual
+Windows SDK build. They exercise the routing and capacity adapter against
+deliberately limited, test-only SDK shapes; passing does not certify runtime
+compatibility.
+
+```powershell
+dotnet run --project .\Tests\Optimization\OptimizationTests.csproj -c Release
+dotnet run --project .\Tests\CapacityAdapterFixtures\CapacityAdapterFixtures.csproj -c Release
+```
+
+Build the actual mod using the existing commands (C# first, UI last), then
+test same-prefab school isolation, upkeep changes in the native game info
+panel/actual budget, and save/reload before bulk optimization. A game paused
+immediately after load has insufficient school-seeker observation for a
+bulk recommendation: let the simulation run until the estimate is ready.

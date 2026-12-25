@@ -7,6 +7,7 @@ using Colossal.UI.Binding;
 using Game;
 using Game.Buildings;
 using Game.Common;
+using Game.Simulation;
 using Game.Net;
 using Game.Notifications;
 using Game.Prefabs;
@@ -47,7 +48,9 @@ namespace AdvancedSchoolTab
     {
         public string id,name;
         public int tier;
-        public int? students,capacity;
+        public int? students,capacity,recommendedCapacity,baseCapacity;
+        public float? upkeepPercent,groundX,groundY;
+        public bool capacityEditable;
         public double? ratio;
         public float x,y;
         public bool selected;
@@ -55,7 +58,9 @@ namespace AdvancedSchoolTab
     internal sealed class HudDto
     {
         public int mode,tier,threshold,state,eligible,total,missing,unreachable,students,unknownHomes,preview,missingDemand,maxDistance;
-        public bool education,panelConnected,capacityReady;
+        public bool education,panelConnected,capacityReady,optimizationReady;
+        public string optimizationStatus;
+        public int optimizationCount,optimizationExpected;
         public string selectedName;
     }
     public sealed partial class AstUISystem : UISystemBase
@@ -67,6 +72,9 @@ namespace AdvancedSchoolTab
         private EntityQuery schoolQuery, edgeQuery, nodeQuery, homeQuery, infoQuery, previewQuery;
         private InfoviewPrefab education;
         private SchoolRegistry registry;
+        private AstCapacitySystem capacitySystem;
+        private CapacityOptimizer optimizer;
+        private SimulationSystem simulation;
         private CoverageController coverage;
         private SchoolMarkerVisibility markers;
         private SchoolFilter filters=SchoolFilter.All;
@@ -110,7 +118,11 @@ namespace AdvancedSchoolTab
                     ComponentType.ReadOnly<PrefabRef>(),ComponentType.ReadOnly<Transform>()},
                 None=new[]{ComponentType.ReadOnly<Deleted>(),ComponentType.ReadOnly<Owner>()}});
             infoQuery=GetEntityQuery(ComponentType.ReadOnly<InfoviewData>(),ComponentType.ReadOnly<PrefabData>());
-            registry=new SchoolRegistry(EntityManager,names,schoolQuery);
+            capacitySystem=World.GetOrCreateSystemManaged<AstCapacitySystem>();
+            simulation=World.GetOrCreateSystemManaged<SimulationSystem>();
+            var seekerQuery=GetEntityQuery(ComponentType.ReadOnly<Game.Citizens.HasSchoolSeeker>());
+            optimizer=new CapacityOptimizer(EntityManager,edgeQuery,nodeQuery,homeQuery,seekerQuery);
+            registry=new SchoolRegistry(EntityManager,names,schoolQuery,capacitySystem);
             coverage=new CoverageController(EntityManager,edgeQuery,nodeQuery,homeQuery);
             markers=new SchoolMarkerVisibility(EntityManager, GetEntityQuery(ComponentType.ReadOnly<BuildingMarkerData>(), ComponentType.ReadOnly<NotificationIconData>()), World.GetOrCreateSystemManaged<NotificationIconRenderSystem>(), World.GetOrCreateSystemManaged<IconClusterSystem>(), prefabs);
             Mod.RestoreSchoolMarkers=()=>markers?.SetActive(false);
@@ -121,6 +133,9 @@ namespace AdvancedSchoolTab
             AddBinding(educationBinding=new ValueBinding<bool>(Group,"EducationActive",false));
             AddBinding(new TriggerBinding<int>(Group,"ToggleFilter",ToggleFilter));
             AddBinding(new TriggerBinding<string>(Group,"PanelProbe",PanelProbe));
+            AddBinding(new TriggerBinding<string>(Group,"AdjustCapacity",AdjustCapacity));
+            AddBinding(new TriggerBinding<string>(Group,"OptimizeSchool",OptimizeSchool));
+            AddBinding(new TriggerBinding<string>(Group,"OptimizeAll",OptimizeAll));
             Mod.Log.Info("AST bindings registered.");
         }
         protected override void OnGamePreload(Purpose purpose,GameMode gameMode)
@@ -137,7 +152,7 @@ namespace AdvancedSchoolTab
         }
         private void ResetWorld()
         {
-            registry?.Reset();coverage?.Stop();markers?.SetActive(false);
+            registry?.Reset();coverage?.Stop();optimizer?.Reset();markers?.SetActive(false);
             panelConnected=false;
             education=null;loggedInfo=false;
             selected=Entity.Null;placement=SchoolTier.None;mode=AstMode.Off;
@@ -148,6 +163,54 @@ namespace AdvancedSchoolTab
             filters=SchoolFilter.All;
             filterBinding?.Update((int)filters);
             PublishOff();
+        }
+        private bool CanEditCapacity()
+            => ready && Mod.Loaded && tools.actionMode==GameMode.Game && education!=null &&
+               tools.activeInfoview==education && PlacementTier()==SchoolTier.None && !(tools.activeTool is ObjectToolSystem) &&
+               capacitySystem!=null && capacitySystem.Ready;
+        private bool TrySchoolId(string id,out Entity e)
+        {
+            e=Entity.Null;
+            if(string.IsNullOrEmpty(id)||id.Length>32)return false;
+            var parts=id.Split(':');
+            if(parts.Length!=2||!int.TryParse(parts[0],out int index)||!int.TryParse(parts[1],out int version))return false;
+            e=new Entity{Index=index,Version=version};
+            return registry.Valid(e)&&registry.Schools.ContainsKey(e);
+        }
+        private void OnCapacityChanged()
+        {
+            // Refresh visible labels, costs and recommendation snapshot immediately.
+            optimizer?.Invalidate();nextSchoolRefresh=nextLabel=nextBars=0;
+            registry.Refresh(false,true);
+        }
+        private void AdjustCapacity(string payload)
+        {
+            if(!CanEditCapacity()||string.IsNullOrEmpty(payload)||payload.Length>36)return;
+            var parts=payload.Split('|');
+            if(parts.Length!=2||!TrySchoolId(parts[0],out var e))return;
+            int direction=parts[1]=="+1"?1:parts[1]=="-1"?-1:0;
+            if(direction==0||!capacitySystem.TryAdjust(e,direction))return;
+            OnCapacityChanged();
+        }
+        private void OptimizeSchool(string id)
+        {
+            if(!CanEditCapacity()||string.IsNullOrEmpty(id)||id.Length>40)return;
+            var fields=id.Split('|');
+            if(fields.Length!=2||!TrySchoolId(fields[0],out var e)||!int.TryParse(fields[1],out int shown)||
+                !optimizer.Recommended.TryGetValue(e,out int recommended)||shown!=recommended)return;
+            if(capacitySystem.TrySetBatch(new Dictionary<Entity,int>{{e,recommended}},true))OnCapacityChanged();
+        }
+        private void OptimizeAll(string confirmation)
+        {
+            if(confirmation!="confirm"||!CanEditCapacity()||!optimizer.CanApplyBulk)return;
+            // A mature estimate applies to every calculated real school, not only visible
+            // or filter-selected labels. Unknown or oversized schools are preserved.
+            var rows=registry.Schools.Values.Where(row=>registry.Valid(row.Entity)).ToList();
+            if(rows.Count==0||optimizer.Recommended.Count==0||
+                optimizer.Recommended.Keys.Any(e=>!registry.Valid(e)||!registry.Schools.ContainsKey(e)))return;
+            if(optimizer.Ready&&(rows.Count!=optimizer.Recommended.Count||
+                rows.Any(row=>!optimizer.Recommended.ContainsKey(row.Entity))))return;
+            if(capacitySystem.TrySetBatch(optimizer.Recommended,true))OnCapacityChanged();
         }
         private void ToggleFilter(int bit)
         {
@@ -253,6 +316,9 @@ namespace AdvancedSchoolTab
                 if(lastContext!=context)
                 {lastContext=context;Mod.Log.Info("AST context: "+context);}
                 if(educationBinding.value!=edu)educationBinding.Update(edu);
+                optimizer.Tick(now,edu&&currentTier==SchoolTier.None,registry.Schools.Values,
+                    Mod.Settings?.ElementaryDistanceMeters??4000,Mod.Settings?.HighSchoolDistanceMeters??4000,
+                    Mod.Settings?.HigherDistanceMeters??8000,simulation.frameIndex);
                 if(mode==AstMode.Off){PublishOff();return;}
 
                 if(mode==AstMode.Selected&&hasSchool&&SchoolPolicy.Visible(school.Tier,filters))
@@ -290,6 +356,9 @@ namespace AdvancedSchoolTab
                 }
                 var hud=new HudDto{mode=(int)mode,tier=(int)(mode==AstMode.Placement?placement:hasSchool?school.Tier:SchoolTier.None),
                     education=edu,panelConnected=panelConnected,threshold=threshold,maxDistance=maxDistance,
+                    optimizationReady=CanEditCapacity()&&optimizer.CanApplyBulk,
+                    optimizationStatus=CanEditCapacity()?optimizer.Status:"unavailable",
+                    optimizationCount=CanEditCapacity()?optimizer.Recommended.Count:0,optimizationExpected=registry.Schools.Count,
                     state=(int)(mode==AstMode.Placement?coverage.State:CoverageState.Ready),
                     eligible=coverage.Result?.EligibleSchools??0,total=coverage.Result?.TotalSchools??0,
                     missing=(coverage.Result?.UnknownSchools??0)+(coverage.Result?.MissingSchoolAccess??0)+(coverage.Result?.MissingHomeAccess??0),
@@ -305,7 +374,7 @@ namespace AdvancedSchoolTab
                 // No repeated error storms, stale overlay or writes after an unexpected SDK incompatibility.
                 string key=error.GetType().FullName+":"+error.Message;
                 if(lastFault!=key){lastFault=key;Mod.Log.Error(error);}
-                coverage.Stop();registry.StopDemand();residenceShades.Clear();mode=AstMode.Off;markers?.SetActive(false);
+                coverage.Stop();registry.StopDemand();optimizer?.Reset();residenceShades.Clear();mode=AstMode.Off;markers?.SetActive(false);
                 ready=false;PublishOff();
             }
         }
@@ -320,8 +389,14 @@ namespace AdvancedSchoolTab
                 if(!SchoolPolicy.Visible(row.Tier,filter)||!registry.Valid(row.Entity))continue;
                 var p=row.Position; p.y+=row.MarkerHeight;
                 if(!CameraProjection.TryProject(matrix,p,out float x,out float y))continue;
+                bool editable=CanEditCapacity()&&row.Students.HasValue&&row.Capacity.HasValue&&row.BaseCapacity.HasValue;
+                int? recommendation=editable&&optimizer.Recommended.TryGetValue(row.Entity,out int proposed)?proposed:(int?)null;
+                bool projectedGround=CameraProjection.TryProject(matrix,row.Position,out float groundX,out float groundY);
                 rows.Add(new LabelDto{id=row.Entity.Index+":"+row.Entity.Version,tier=(int)row.Tier,name=row.Name,
                     students=row.Students,capacity=row.Capacity,ratio=SchoolPolicy.Occupancy(row.Students,row.Capacity),
+                    baseCapacity=row.BaseCapacity,recommendedCapacity=recommendation,capacityEditable=editable,
+                    upkeepPercent=row.BaseCapacity.HasValue&&row.Capacity.HasValue?(float?)(100*CapacityAdjustmentPolicy.CostMultiplier(row.BaseCapacity.Value,row.Capacity.Value)):null,
+                    groundX=projectedGround?(float?)groundX:null,groundY=projectedGround?(float?)groundY:null,
                     x=x,y=y,selected=mode==AstMode.Selected&&selected==row.Entity});
             }
             // Retain selected labels and suppress extreme overlap. CSS uses percentages rather than
@@ -366,7 +441,7 @@ namespace AdvancedSchoolTab
         }
         [Preserve] protected override void OnDestroy()
         {
-            markers?.SetActive(false);Mod.RestoreSchoolMarkers=null;coverage?.Dispose();registry?.Reset();residenceShades.Clear();
+            markers?.SetActive(false);Mod.RestoreSchoolMarkers=null;coverage?.Dispose();optimizer?.Dispose();registry?.Reset();residenceShades.Clear();
             base.OnDestroy();
         }
     }

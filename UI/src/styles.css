@@ -57,3 +57,51 @@
 .ast-greenSwatch{background:#40f077;border:1rem solid #a8ffb8;}
 .ast-redSwatch{background:#152b40;border:1rem solid #ff4856;}
 .ast-compactCount{position:absolute;right:0;bottom:1rem;min-width:12rem;height:13rem;padding:0 1rem;background:#0c1925;color:white;text-align:center;line-height:13rem;font-size:10rem;font-weight:bold;border-radius:3rem;}
+
+/* Explicit hit surfaces: only the two capacity controls, optimization panel,
+   and opted-in picker targets are interactive. The world overlay stays passive
+   to the native camera and tools everywhere else. */
+.ast-capacityControls {flex-shrink:0;align-items:center;margin-left:4rem;pointer-events:auto;}
+.ast-capacityButton {
+    width:24rem;height:23rem;margin-left:3rem;flex-shrink:0;
+    border:1rem solid #527e99;border-radius:4rem;background:#1b4058;
+    color:#f2f8ff;font-size:17rem;font-weight:bold;line-height:19rem;text-align:center;padding:0;
+    cursor:pointer;pointer-events:auto;
+}
+.ast-capacityButton:hover {background:#326582;border-color:#a3dcff;}
+.ast-capacityButton:disabled {opacity:.4;cursor:default;}
+.ast-optPanel {
+    display:flex;flex-direction:column;padding:9rem 11rem;border-radius:7rem;
+    background:rgba(12,29,42,.95);border:1rem solid #527d95;color:#edf5fa;
+    box-shadow:0 3rem 8rem rgba(0,0,0,.4);font-size:13rem;
+}
+.ast-optTitle {font-size:15rem;line-height:21rem;color:#a7ddff;margin-bottom:5rem;}
+.ast-optButton {
+    min-height:38rem;flex-shrink:0;padding:4rem 7rem;font-size:13rem;line-height:16rem;
+    border:1rem solid #598aa5;border-radius:5rem;white-space:normal;
+    color:#f5fbff;background:#24526e;cursor:pointer;text-align:center;
+}
+.ast-optButton:hover {background:#357292;border-color:#a6e2ff;}
+.ast-optButton:disabled {opacity:.45;cursor:default;}
+.ast-optActive,.ast-optActive:hover {background:#1e766c;border-color:#a1f4e3;}
+.ast-saveWarning {color:#ff7f8b;font-size:12rem;font-weight:bold;line-height:15rem;margin:4rem 0;white-space:normal;}
+.ast-optStatus {font-size:12rem;line-height:15rem;white-space:normal;margin-top:5rem;color:#b6dbee;}
+.ast-pickable,.ast-optimizationTarget {cursor:crosshair;pointer-events:auto;}
+.ast-pickable:hover .ast-labelCard {background:#154759;box-shadow:0 0 6rem #80e5e0;}
+.ast-pickable.ast-compactBadge:hover {background:#154759;border-radius:6rem;}
+.ast-optimizationTarget:hover {border:1rem solid #9af5ed;border-radius:50%;box-sizing:border-box;background:rgba(77,230,211,.08);}
+.ast-optTooltip {
+    display:flex;flex-direction:column;box-sizing:border-box;padding:9rem 12rem;
+    border:1rem solid #75d9d3;border-radius:7rem;background:#102e3a;color:#e7f5f8;
+    box-shadow:0 3rem 8rem rgba(0,0,0,.6);font-size:12rem;line-height:16rem;
+}
+.ast-optTooltip strong {font-size:14rem;color:#baf5ec;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.ast-optTooltip .ast-recommended {font-size:24rem;line-height:29rem;font-weight:bold;color:#84f0d9;}
+.ast-optApply {margin-top:5rem;color:#8ceff0;font-weight:bold;}
+.ast-pickerCursor {
+    width:24rem;height:24rem;align-items:center;justify-content:center;
+    transform:translate(8rem,10rem);border:2rem solid #b2fff3;border-radius:50%;
+    background:rgba(30,120,137,.85);box-shadow:0 0 5rem #7ce3e6;z-index:5;
+}
+.ast-pickerCentre {width:7rem;height:7rem;border-radius:50%;background:#f4fffb;}
+.ast-pickerSpark {position:absolute;right:-6rem;top:-8rem;color:#e2fff8;font-size:15rem;font-weight:bold;}

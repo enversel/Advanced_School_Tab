@@ -27,7 +27,7 @@ namespace AdvancedSchoolTab
         internal Entity Entity, Road, Street;
         internal SchoolTier Tier;
         internal string Name;
-        internal int? Students, Capacity;
+        internal int? Students, Capacity, BaseCapacity;
         internal float3 Position;
         internal float RoadPosition;
         internal float MarkerHeight;
@@ -44,6 +44,7 @@ namespace AdvancedSchoolTab
         private readonly EntityManager em;
         private readonly NameSystem names;
         private readonly EntityQuery schoolQuery;
+        private readonly AstCapacitySystem capacitySystem;
         private readonly HashSet<Entity> encountered = new HashSet<Entity>();
         private readonly HashSet<Entity> pending = new HashSet<Entity>();
         private bool baseline;
@@ -57,8 +58,8 @@ namespace AdvancedSchoolTab
         private DemandSnapshot demandResult;
         private double nextDemand;
         internal Dictionary<Entity, SchoolRow> Schools { get; private set; } = new Dictionary<Entity, SchoolRow>();
-        internal SchoolRegistry(EntityManager em, NameSystem names, EntityQuery schoolQuery)
-        { this.em = em; this.names = names; this.schoolQuery = schoolQuery; }
+        internal SchoolRegistry(EntityManager em, NameSystem names, EntityQuery schoolQuery, AstCapacitySystem capacitySystem)
+        { this.em = em; this.names = names; this.schoolQuery = schoolQuery; this.capacitySystem=capacitySystem; }
 
         internal void Reset()
         { Schools.Clear(); encountered.Clear(); pending.Clear(); baseline = false; StopDemand(); }
@@ -101,6 +102,7 @@ namespace AdvancedSchoolTab
                     var row = new SchoolRow
                     {
                         Entity = e, Tier = tier, Capacity = capacity, Students = enrolled,
+                        BaseCapacity=includeStats?capacitySystem?.BaselineOf(e):null,
                         Name = includeStats ? names.GetRenderedLabelName(e) : null,
                         Position = em.GetComponentData<Transform>(e).m_Position, Road = building.m_RoadEdge,
                         RoadPosition = building.m_CurvePosition, Street = GetStreet(building.m_RoadEdge),

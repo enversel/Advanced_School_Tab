@@ -302,6 +302,42 @@ namespace AdvancedSchoolTab
             }
             return access;
         }
+        // Assign each observed unassigned seeker to exactly one nearest school,
+        // independent of current capacity. Caller supplies one exact school tier.
+        // Missing access is unknown, not proof of an unreachable household.
+        internal Dictionary<Entity,int> NearestDemand(CaptureData snapshot,
+            IReadOnlyList<CoverageRequest.Site> schools, IReadOnlyDictionary<Entity,int> homes,
+            int maxDistance,CancellationToken token,out int missingHomes,out int missingSchools,out int unreachable)
+        {
+            var counts=new Dictionary<Entity,int>();
+            missingHomes=missingSchools=unreachable=0;
+            var seeds=new List<DirectedNetwork.SchoolAccess>();
+            for(int i=0;i<schools.Count;i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var a=Accesses(schools[i].Road,schools[i].Position);
+                if(a.Count==0)missingSchools++;
+                foreach(var access in a)seeds.Add(new DirectedNetwork.SchoolAccess(i,access));
+            }
+            if(missingSchools>0)return counts;
+            var distances=graph.ToNearestSchools(seeds,maxDistance,token);
+            var seen=new HashSet<Entity>();
+            foreach(var home in snapshot.Homes)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!homes.TryGetValue(home.Entity,out int n)||n<=0||!seen.Add(home.Entity))continue;
+                var a=Accesses(home.Road,home.RoadPosition);
+                if(a.Count==0){missingHomes+=n;continue;}
+                var nearest=distances.From(a);
+                if(nearest.SchoolIndex<0){unreachable+=n;continue;}
+                var school=schools[nearest.SchoolIndex].Entity;
+                counts.TryGetValue(school,out int previous);counts[school]=previous+n;
+            }
+            foreach(var home in homes)
+                if(!seen.Contains(home.Key)&&home.Value>0)missingHomes+=home.Value;
+            return counts;
+        }
+
         internal CoverageResult Solve(CaptureData snapshot,CoverageRequest request,CancellationToken token,DemandSnapshot demand=null)
         {
             var answer=new CoverageResult{TotalSchools=request.Total,EligibleSchools=request.Schools.Count,UnknownSchools=request.Unknown,
@@ -595,7 +631,7 @@ namespace AdvancedSchoolTab
             previewTask=null;previewCancellation=null;
         }
         // Exact comparisons of value snapshots (order independent) before invalidation.
-        private static bool EquivalentLanes(CaptureData a,CaptureData b)
+        internal static bool EquivalentLanes(CaptureData a,CaptureData b)
         {
             if(a.Lanes.Count!=b.Lanes.Count)return false;
             // Queries generally return stable order; if not, rebuilding is safe.

@@ -64,4 +64,10 @@ English · 한국어 · Deutsch · Español · Français · 日本語 · Polski 
 
 [Report a bug or suggest a feature](https://github.com/enversel/Advanced_School_Tab/issues) · [GPL-3.0](LICENSE)
 
-[Build & test](BUILD.md) · [Publishing](docs/PUBLISH.md) · [Localization](docs/LOCALIZATION.md) · [Development plan](PLAN.md)
+### In development / 개발 중 (main)
+
+A capacity-management test candidate is now in development: per-school ±100 seats (250–10,000), proportional service upkeep, and estimated capacity optimization based on observed enrollment requests and road accessibility. **This is not the published PDX v0.1.0.** Test on a duplicate save before using it on your city. Recommendations are not an exact waiting list; unverified/oversized schools are skipped by bulk optimization.
+
+개별 정원 ±100명(250~10,000), 유지비 비례, 실제 입학 탐색자와 도로 접근성을 바탕으로 예상 정원을 제안/적용하는 기능은 main의 테스트 후보입니다. 공개 PDX 버전과 구분하며 반드시 복사본 세이브에서 검증하세요. 정확한 대기자 명단이 아닌 추정이며 불확실하거나 상한 초과인 학교는 일괄 변경하지 않습니다.
+
+[Capacity feature design & validation](docs/CAPACITY_OPTIMIZATION.md) · [Build & test](BUILD.md) · [Publishing](docs/PUBLISH.md) · [Localization](docs/LOCALIZATION.md) · [Development plan](PLAN.md)

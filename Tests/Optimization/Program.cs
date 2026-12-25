@@ -1,0 +1,125 @@
+using System;
+using System.Linq;
+using System.Threading;
+using System.Collections.Generic;
+using AdvancedSchoolTab;
+using Unity.Entities;
+using Game.Pathfind;
+using Colossal.Mathematics;
+using AdvancedSchoolTab.Core;
+using Nearby=AdvancedSchoolTab.Core.DirectedNetwork.SchoolAccess;
+
+static class Program
+{
+    static int checks;
+    static void Check(bool value,string msg)
+    {if(!value)throw new Exception(msg);checks++;}
+    static void Equal(int? expected,int? got,string msg)=>Check(expected==got,msg+": "+got);
+    static Entity E(int i)=>new Entity {Index=i,Version=1};
+    static RawLane Lane(int id,Entity road,int a,int b,float length)
+        =>new RawLane {Id=E(id),Road=road,Start=new PathNode(a),End=new PathNode(b),
+            Mid=new PathNode(id+1000),Length=length,DeltaStart=0,DeltaEnd=1,
+            EdgeAccess=road!=Entity.Null,
+            Curve=new Bezier4x3{a=new(0,0,0),b=new(length/3,0,0),c=new(length*2/3,0,0),d=new(length,0,0)}};
+    static void TestRoutingAdapter()
+    {
+        var road=E(100);var remote=E(200);
+        var capture=new CaptureData();
+        capture.Lanes.Add(Lane(1,road,1,2,1000));
+        capture.Lanes.Add(Lane(2,remote,3,4,1000));
+        capture.Homes.Add(new HomeRow{Entity=E(10),Road=road,RoadPosition=.4f});
+        capture.Homes.Add(new HomeRow{Entity=E(20),Road=road,RoadPosition=.6f});
+        capture.Homes.Add(new HomeRow{Entity=E(20),Road=road,RoadPosition=.6f});
+        capture.Homes.Add(new HomeRow{Entity=E(30),Road=remote,RoadPosition=.5f});
+        capture.Homes.Add(new HomeRow{Entity=E(40),Road=Entity.Null,RoadPosition=.5f});
+        var graph=LaneNetwork.Build(capture,CancellationToken.None);
+        var sites=new[]{new CoverageRequest.Site(E(51),road,.5f,100),
+            new CoverageRequest.Site(E(52),road,.9f,100)};
+        var demand=new Dictionary<Entity,int>{{E(10),2},{E(20),3},{E(30),10},{E(40),7},{E(99),4}};
+        var allocation=graph.NearestDemand(capture,sites,demand,4000,CancellationToken.None,
+            out int missing,out int missingSchools,out int unreachable);
+        Check(allocation[E(51)]==2&&allocation[E(52)]==3,"nearest directed school ignores current capacity and deduplicates home");
+        Check(missing==11&&missingSchools==0&&unreachable==10,"unknown origins separate from known unreachable route");
+        var invalid=graph.NearestDemand(capture,new[]{sites[0],new CoverageRequest.Site(E(53),Entity.Null,.5f,100)},demand,
+            4000,CancellationToken.None,out missing,out missingSchools,out unreachable);
+        Check(invalid.Count==0&&missingSchools==1,"unknown school invalidates entire tier allocation");
+        var cutoff=graph.NearestDemand(capture,sites,demand,250,CancellationToken.None,
+            out missing,out missingSchools,out unreachable);
+        Check(cutoff[E(51)]==2&&!cutoff.ContainsKey(E(52))&&unreachable==13,"distance limit excludes farther school");
+        // Construct the live observer against test shapes only: this exercises
+        // compilation of the actual adapter without asserting SDK compatibility.
+        using(var optimizer=new CapacityOptimizer(default,default,default,default,default))
+        {
+            Check(!optimizer.Ready&&!optimizer.CanApplyBulk&&optimizer.Status=="unavailable"&&
+                optimizer.Recommended.Count==0,"cold observer has no estimates");
+            optimizer.Tick(1,false,Array.Empty<SchoolRow>(),4000,4000,8000,0u);
+            Check(optimizer.Recommended.Count==0&&optimizer.Status=="unavailable","off view exposes no stale estimates");
+            optimizer.Reset();
+            Check(optimizer.Expected==0&&optimizer.Recommended.Count==0&&!optimizer.Ready,"world reset clears observer");
+        }
+    }
+
+    static void Main()
+    {
+        Equal(250,CapacityOptimization.Recommend(0,0),"zero demand lower bound");
+        Equal(250,CapacityOptimization.Recommend(227,0),"exact 10% below minimum");
+        Equal(300,CapacityOptimization.Recommend(228,0),"round up after minimum");
+        Equal(2200,CapacityOptimization.Recommend(1531,380),"real plus observed demand");
+        Equal(10000,CapacityOptimization.Recommend(9500,0),"headroom cap");
+        Equal(10000,CapacityOptimization.Recommend(10000,0),"exact upper enrolled");
+        Equal(null,CapacityOptimization.Recommend(10001,0),"oversized current enrolled");
+        Equal(null,CapacityOptimization.Recommend(9999,2),"oversized demand no silent loss");
+        Equal(null,CapacityOptimization.Recommend(1,int.MaxValue),"overflow safe");
+        Equal(null,CapacityOptimization.Recommend(-1,0),"invalid enrollment");
+        Equal(null,CapacityOptimization.Recommend(5,-1),"invalid demand");
+        Check(!CapacityOptimization.CanRecommend(null,500,1,true,out _),"unknown enrolled rejected");
+        Check(!CapacityOptimization.CanRecommend(1000,null,1,true,out _),"unknown capacity rejected");
+        Check(!CapacityOptimization.CanRecommend(100,1500,0,false,out _),"incomplete observations never shrink");
+        Check(CapacityOptimization.CanRecommend(100,1500,0,true,out var shrink)&&shrink==250,"mature observations can shrink");
+        Check(CapacityOptimization.CanRecommend(1000,1000,200,false,out var growth)&&growth==1400,"observed increase allowed");
+        Check(CapacityOptimization.ValidDistance(3999,4000),"within route limit");
+        Check(!CapacityOptimization.ValidDistance(4000,4000),"exact cutoff excluded");
+        Check(!CapacityOptimization.ValidDistance(double.PositiveInfinity,4000),"unreachable excluded");
+        var net=new DirectedNetwork(4,new[]{new Arc(0,1,100),new Arc(1,2,100),new Arc(2,3,100)});
+        var schools=new[]{new Nearby(1,new Access(1,30)),new Nearby(0,new Access(1,30)),
+            new Nearby(2,new Access(2,20)),new Nearby(3,new Access(0,10))};
+        var nearest=net.ToNearestSchools(schools,4000);
+        Check(nearest.From(new Access(0,0)).SchoolIndex==3,"same lane first school");
+        Check(nearest.From(new Access(0,20)).SchoolIndex==0,"behind is not reachable and exact tie deterministic");
+        Check(nearest.From(new Access(0,20)).Distance==110,"directed distance");
+        Check(nearest.From(new Access(1,40)).SchoolIndex==2,"next ahead");
+        Check(nearest.From(new Access(2,70)).SchoolIndex<0,"directed unreachable");
+        Check(nearest.From(new[]{new Access(0,20),new Access(2,10)}).SchoolIndex==2,"multiple access roads");
+        Check(net.ToNearestSchools(schools,250).From(new Access(0,20)).SchoolIndex==0,"configured cutoff");
+        // Oracle: independently route to each school on a network with directed
+        // detours, zero-length connections and widely separated same-arc destinations.
+        var oracle=new DirectedNetwork(6,new[]{new Arc(0,1,1000),new Arc(1,2,400),new Arc(2,3,0),
+            new Arc(3,1,500),new Arc(3,4,1000),new Arc(4,5,300),new Arc(5,2,700)});
+        var sites=new[]{new Nearby(0,new Access(0,950)),new Nearby(0,new Access(3,200)),
+            new Nearby(1,new Access(4,750)),new Nearby(2,new Access(1,50)),new Nearby(2,new Access(5,10)),
+            new Nearby(3,new Access(1,50))};
+        var caps=new[]{250,1000,4000};
+        var lengths=new[]{1000,400,0,500,1000,300,700};
+        foreach(var limit in caps)
+        {
+            var all=oracle.ToNearestSchools(sites,limit);
+            var reference=Enumerable.Range(0,4).Select(id=>oracle.ToSchools(sites.Where(s=>s.SchoolIndex==id).Select(s=>s.Access))).ToArray();
+            for(int arc=0;arc<lengths.Length;arc++)for(int i=0;i<=10;i++)
+            {
+                var home=new Access(arc,lengths[arc]*i/10d);
+                double best=double.PositiveInfinity;int id=-1;
+                for(int j=0;j<reference.Length;j++)
+                {
+                    var d=reference[j].From(home);
+                    if(d<best&&d<limit){best=d;id=j;}
+                }
+                var result=all.From(home);
+                Check(result.SchoolIndex==id&&result.Distance==best,$"oracle {limit}/{arc}/{i}");
+            }
+        }
+        try {net.ToNearestSchools(schools,4000,new CancellationToken(true));Check(false,"cancellation");}
+        catch(OperationCanceledException){Check(true,"cancellation");}
+        TestRoutingAdapter();
+        Console.WriteLine($"AST optimization: {checks} checks passed (mock SDK shapes for adapter, NOT game SDK).");
+    }
+}

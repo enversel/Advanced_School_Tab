@@ -19,6 +19,12 @@ function useText() {
 const types=["","Elementary","HighSchool","College","University"];
 const enTypes=["","Elementary School","High School","College","University"];
 
+// These layout constraints intentionally live in JS as well as CSS. A missing
+// stylesheet must never put dozens of badges into the vanilla Game flex layout.
+const worldLayer:React.CSSProperties={position:"absolute",left:0,top:0,width:"100%",height:"100%",pointerEvents:"none"};
+const badgeLayout:React.CSSProperties={position:"absolute",width:"116rem",maxWidth:"116rem",display:"flex",flexDirection:"column",alignItems:"center",transform:"translate(-50%,-100%)",padding:"3rem 6rem",color:"#eaf4fa",fontSize:"12rem",lineHeight:"16rem",textAlign:"center",pointerEvents:"none",whiteSpace:"nowrap"};
+const legendLayout:React.CSSProperties={position:"absolute",right:"20rem",bottom:"125rem",width:"270rem",maxWidth:"320rem",display:"flex",flexDirection:"column",padding:"8rem 12rem",backgroundColor:"rgba(17,37,50,.94)",color:"#e6f0f3",fontSize:"12rem",pointerEvents:"none"};
+
 function FilterRows() {
   const active=useValue(education);
   const mask=useValue(filters);
@@ -41,9 +47,11 @@ function Labels(){
   const t=useText();
   const parsed=parse<Label[]>(value,[]);
   if(!Array.isArray(parsed))return null;
-  return <div className="ast-worldLabels" aria-hidden="true">
-    {parsed.filter(validLabel).map(l=><div key={l.id} className={"ast-schoolBadge"+(l.selected?" ast-selected":"")}
-      style={{left:(100*l.x)+"%",top:(100*l.y)+"%",backgroundColor:badgeColor(l.ratio)}}>
+  const visible=parsed.filter(validLabel);
+  if(visible.length===0)return null;
+  return <div className="ast-worldLabels" aria-hidden="true" style={worldLayer}>
+    {visible.map(l=><div key={l.id} className={"ast-schoolBadge"+(l.selected?" ast-selected":"")}
+      style={{...badgeLayout,left:(100*l.x)+"%",top:(100*l.y)+"%",backgroundColor:badgeColor(l.ratio)}}>
       <span>{t(types[l.tier],enTypes[l.tier])}</span><strong>{labelText(l.students,l.capacity)}</strong>
     </div>)}
   </div>;
@@ -60,11 +68,11 @@ function Legend(){
   if(!state.mode)return null;
   const isPlacement=state.mode===3;
   const isSelected=state.mode===2&&!!state.selectedName;
+  if(!isPlacement&&!isSelected)return null;
   const statuses=["","Calculating","NoSchools","AllExcluded","MissingData","Unsupported"];
   const messages=["","Calculating road network…","No schools of this type","No schools below exclusion threshold",
     "Some school or road access data is unavailable","Road data unavailable; see AST log"];
-  return <div className="ast-legend">
-    {state.education&&!state.panelConnected&&<div className="ast-warning">{t("FilterUnavailable","Education panel integration unavailable; see AST log")}</div>}
+  return <div className="ast-legend" style={legendLayout}>
     {isPlacement&&<>
       <strong>{t("Coverage","Road distance to eligible schools")}</strong>
       <span>{t(types[state.tier||0],enTypes[state.tier||0])} · {state.eligible||0}/{state.total||0}</span>
@@ -83,15 +91,19 @@ function Legend(){
     </>}
   </div>;
 }
-function HUD(){return <><Labels/><Legend/></>;}
+function HUD(){
+  const state=parse<Hud>(useValue(hud),{});
+  if(!state.mode)return null;
+  return <div className="ast-hudRoot" style={worldLayer}><Labels/><Legend/></div>;
+}
 
 type Target={path:string;name:string};
 function resolvePanel(registry:ModuleRegistry):Target|null{
   // Source-confirmed TrafficInfoviewPanel convention; exact Education/legend
   // exports are checked at runtime. Do not blindly replace any component.
   const candidates:Target[]=[
-    {path:"game-ui/game/components/infoviews/active-infoview-panel/infoview-legend.tsx",name:"InfoviewLegend"},
-    {path:"game-ui/game/components/infoviews/active-infoview-panel/panels/education-infoview-panel.tsx",name:"EducationInfoviewPanel"}
+    {path:"game-ui/game/components/infoviews/active-infoview-panel/panels/education-infoview-panel.tsx",name:"EducationInfoviewPanel"},
+    {path:"game-ui/game/components/infoviews/active-infoview-panel/infoview-legend.tsx",name:"InfoviewLegend"}
   ];
   for(const candidate of candidates) {
     try {if(typeof registry.get(candidate.path,candidate.name)==="function")return candidate;}catch{}
@@ -101,7 +113,7 @@ function resolvePanel(registry:ModuleRegistry):Target|null{
       .flatMap(([path,...exports])=>exports
         .filter(name=>path.includes("/active-infoview-panel/")&&(name==="EducationInfoviewPanel"||name==="InfoviewLegend"))
         .map(name=>({path,name})));
-    for(const name of ["InfoviewLegend","EducationInfoviewPanel"]){
+    for(const name of ["EducationInfoviewPanel","InfoviewLegend"]){
       const found=names.filter(x=>x.name===name);
       if(found.length===1&&typeof registry.get(found[0].path,name)==="function")return found[0];
     }
@@ -126,3 +138,5 @@ const register:ModRegistrar=(registry)=>{
   }
 };
 export default register;
+// Required by the CS2 UI module loader; the .css file alone is not sufficient.
+export const hasCSS = true;

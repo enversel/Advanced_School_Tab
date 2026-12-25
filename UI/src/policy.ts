@@ -36,7 +36,7 @@ export function labelText(students:number|null, capacity:number|null,locale="en-
   return (students===null?"?":localeInt(students,locale))+" / "+(capacity===null?"?":localeInt(capacity,locale));
 }
 
-export const badgeWidth=184, editableBadgeWidth=240, badgeHeight=70, compactSize=30, barWidth=32, barHeight=8;
+export const badgeWidth=168, editableBadgeWidth=194, badgeHeight=64, compactSize=30, barWidth=32, barHeight=8;
 export const optimizationWidth=296, optimizationHeight=214;
 export const minCapacity=250,maxCapacity=10000,capacityStep=100;
 // The backend must independently re-check id index+version, mode, capacity,
@@ -58,8 +58,28 @@ export function capacityCostPercent(l:Label):number|null {
   return canOptimizeSchool(l)&&typeof l.baseCapacity==="number"&&Number.isFinite(l.baseCapacity)&&l.baseCapacity>0
     ?Math.round(l.recommendedCapacity!/l.baseCapacity*100):null;
 }
+// Text measurement shared by the map placement and rendered card. Do not use
+// canvas/DOM widths (Gameface compatibility) or shrink readable enrollment.
+function approximateTextWidth(value:string):number {
+  let size=0;
+  for(const ch of value){
+    if(/\s/.test(ch))size+=4;
+    else if(/[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/.test(ch))size+=14;
+    else if(/[A-Z0-9А-ЯЁ]/.test(ch))size+=8.4;
+    else if(/[,.:;|!ilI'\/]/.test(ch))size+=4.6;
+    else size+=7.5;
+  }
+  return Math.ceil(size);
+}
 export function labelWidth(l:Label,education:boolean,placement:boolean):number{
-  return education&&!placement&&editableSchool(l)?editableBadgeWidth:badgeWidth;
+  const editable=education&&!placement&&editableSchool(l);
+  const minimum=editable?editableBadgeWidth:badgeWidth;
+  const title=l.name?.trim()??"";
+  const count=labelText(l.students,l.capacity);
+  // 24rem icon + 5 gap + 12 horizontal padding. Two 22rem controls,
+  // their individual margins, and 4rem block spacing only on editable cards.
+  const needed=Math.max(41+approximateTextWidth(title),41+approximateTextWidth(count)+(editable?54:0));
+  return Math.min(Math.floor(minimum*1.5),Math.max(minimum,needed));
 }
 export function percent(ratio:number|null):number|null{
   return ratio==null||!Number.isFinite(ratio)?null:Math.max(0,Math.round(ratio*100));
@@ -114,8 +134,8 @@ export function layoutLabels(labels:Label[],width:number,height:number,rem:numbe
   // not enough, and complete-link grouping prevents a chain of nearby schools
   // collapsing into one card across an entire neighbourhood.
   const groups:Label[][]=[];
-  const close=(a:Label,b:Label)=>Math.abs(a.x-b.x)*w<=badgeWidth*.55*scale
-    &&Math.abs(a.y-b.y)*h<=badgeHeight*.60*scale;
+  const close=(a:Label,b:Label)=>Math.abs(a.x-b.x)*w<=184*.55*scale
+    &&Math.abs(a.y-b.y)*h<=70*.60*scale;
   for(const label of anchors){
     let best:Label[]|undefined,dist=Infinity;
     for(const group of groups){

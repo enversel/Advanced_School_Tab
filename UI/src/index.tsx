@@ -4,6 +4,7 @@ import {bindValue,trigger,useValue} from "cs2/api";
 import {useLocalization} from "cs2/l10n";
 import {badgeWidth,badgeHeight,compactSize,barWidth,barHeight,filterBits,Hud,Label,CoverageBar,labelText,localeInt,localePercent,parse,percent,layoutLabels,layoutBars,editableSchool,adjustmentPayload,canOptimizeSchool,capacityCostPercent,labelWidth,optimizationPanelRect,layoutOptimizationTargets} from "./policy";
 import {schoolIcons,rings,unknownRing} from "./school-art";
+import {optimizationCursor} from "./cursor-art";
 import {capacityText,CapacityTextKey} from "./capacity-text";
 import "./styles.css";
 
@@ -225,7 +226,7 @@ function Labels(){
       onToggle={()=>{setConfirmAll(false);if(individual)cancel();else if(pickerAllowed){setHover(null);setIndividual(true);}}}/>}
     {hovered&&<OptimizationTooltip label={hovered.label} copy={copy} locale={locale} left={hoverLeft} top={hoverTop}/>}
     {individual&&<div ref={cursor} className="ast-pickerCursor" aria-hidden="true" style={{position:"absolute",display:"none",pointerEvents:"none"}}>
-      <span className="ast-pickerCentre"/><span className="ast-pickerSpark">✦</span>
+      <img className="ast-pickerArrow" src={optimizationCursor} alt=""/>
     </div>}
   </div>;
 }

@@ -151,3 +151,15 @@ test("optimization panel protects map labels and picker can decluster individual
   const isolated=p.layoutLabels([l],2048,864,1,true,false,0,true,true);
   assert.equal(p.layoutOptimizationTargets(isolated,2048,864,1).length,1);
 });
+
+test("compact labels size according to school name and remain bounded to 150 percent",()=>{
+  const short={id:"1:2",tier:1,name:"데일 고등학교",students:1531,capacity:1600,capacityEditable:true,x:.5,y:.5,ratio:.95,selected:false};
+  const long={...short,name:"독일식 애쉬리지 국제 초등학교 특별 교육 캠퍼스"};
+  const enormous={...short,name:"긴 이름".repeat(50)};
+  const a=p.labelWidth(short,true,false),b=p.labelWidth(long,true,false);
+  assert.ok(a>=p.editableBadgeWidth&&a<240);
+  assert.ok(b>a&&b<=p.editableBadgeWidth*1.5);
+  assert.equal(p.labelWidth(enormous,true,false),Math.floor(p.editableBadgeWidth*1.5));
+  assert.ok(p.labelWidth({...long,capacityEditable:false},true,false)<=p.badgeWidth*1.5);
+  assert.equal(p.adjustmentPayload({...short,id:"cluster:1:2|2:3",count:2},1),null);
+});

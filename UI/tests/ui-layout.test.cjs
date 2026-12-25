@@ -18,11 +18,13 @@ function load(path,resolve){
 }
 const policy=load("../src/policy.ts",require);
 const art=load("../src/school-art.ts",require);
+const cursorArt=load("../src/cursor-art.ts",require);
 const capCopy=load("../src/capacity-text.ts",require);
 let simulateHooks=false,simulateIndividual=false,simulateConfirm=false,simulateHover=null,boolHookIndex=0;
 const ui=load("../src/index.tsx",id=>{
   if(id==="./policy")return policy;
   if(id==="./school-art")return art;
+  if(id==="./cursor-art")return cursorArt;
   if(id==="./capacity-text")return capCopy;
   if(id==="react")return {...React,
     useState:initial=>simulateHooks?[typeof initial==="boolean"?(boolHookIndex++===0?simulateIndividual:simulateConfirm):initial===null?simulateHover:initial,()=>{}]:React.useState(initial),
@@ -59,7 +61,7 @@ test("without loaded CSS, saturated label stays absolute and bounded",()=>{
   values.Labels=JSON.stringify([{id:"a",tier:1,x:.4,y:.5,name:"Example Elementary",students:2000,capacity:2000,ratio:1,selected:false}]);
   const html=render(HUD);
   assert.match(html,/class="ast-hudRoot" style="position:absolute/);
-  assert.match(html,/class="ast-schoolBadge" style="position:absolute;width:184rem;height:70rem/);
+  assert.match(html,/class="ast-schoolBadge" style="position:absolute;width:1(?:68|69)rem;height:64rem/);
   assert.match(html,/left:40%;top:50%/);
   assert.match(html,/Example Elementary/);
   assert.match(html,/>100<\/span>/);
@@ -150,7 +152,7 @@ test("education optimization panel, localized warning, manual actions and placem
   let html=render(HUD);
   assert.match(html,/Optimize all school capacities/);assert.match(html,/Save your game before clicking/);
   assert.match(html,/Optimize individual school/);assert.match(html,/Decrease capacity by 100/);assert.match(html,/Increase capacity by 100/);
-  assert.match(html,/width:240rem/);assert.match(html,/ast-saveWarning/);
+  assert.ok(html.includes("width:"+policy.labelWidth(sampleSchool,true,false)+"rem"));assert.match(html,/ast-saveWarning/);
   translations["AdvancedSchoolTab.LocaleId"]="ko-KR";
   html=render(HUD);
   assert.match(html,/모든 학교 인원 최적화/);assert.match(html,/누르기 전 꼭 저장해주세요/);assert.match(html,/개별 학교 인원 최적화/);
@@ -215,6 +217,7 @@ test("individual mode routes only recommended real school id, no full-screen blo
     assert.equal(root.props.style.pointerEvents,"none");
     assert.ok(target);assert.equal(target.props.style.pointerEvents,"auto");
     assert.ok(nodes.some(n=>n.props.className==="ast-pickerCursor"));
+    assert.ok(nodes.some(n=>n.props.className==="ast-pickerArrow"&&n.props.src.startsWith("data:image/png;base64,")));
     assert.ok(nodes.some(n=>n.props.className==="ast-recommended"&&n.props.children==="1,750"));
     assert.ok(nodes.some(n=>n.props.role==="tooltip"));
     assert.equal(nodes.some(n=>n.props.className==="ast-capacityButton"),false);

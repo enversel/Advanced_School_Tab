@@ -49,9 +49,9 @@ GPL-3.0 · Source and feedback: https://github.com/enversel/Advanced_School_Tab
 ]]></LongDescription>
   <Thumbnail Value="Properties/Thumbnail.png" />
   <Tag Value="Code Mod" />
-  <ModVersion Value="0.1.0" />
+  <ModVersion Value="0.2.0" />
   <GameVersion Value="1.7.0f1" />
-  <ChangeLog Value="Initial release: passive Education infoview, school labels, road-based accessibility and placement forecasts, capacity estimates, and ten-language localization." />
+  <ChangeLog Value="Added individual and city-wide school capacity optimization, plus +/- buttons to adjust maximum capacity for each school with proportional upkeep." />
   <ExternalLink Type="github" Url="https://github.com/enversel/Advanced_School_Tab" />
   <Disclosure>AI assistance was used to develop and review the mod, create supporting artwork, and prepare documentation and translations.</Disclosure>
 </Publish>

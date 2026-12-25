@@ -1,8 +1,8 @@
 # Paradox Mods 게시 (Windows PC)
 
-**2026-12-25 최초 업로드 성공**: Mod ID `174023`. [Paradox Mods 항목](https://mods.paradoxplaza.com/mods/174023/Windows). 공개 페이지는 첫 업로드 직후 아직 표시되지 않았으므로 내 모드에서 공개 상태를 확인합니다. 최초 게시 절차는 기록용입니다. 새 버전에는 절대 `Publish`를 다시 실행하지 않습니다.
+**2026-12-25 최초 업로드 성공**: Mod ID `174023`. [Paradox Mods 항목](https://mods.paradoxplaza.com/mods/174023/Windows). 공개 페이지에서 0.1.0 공개 및 구독을 확인했습니다. 최초 게시 절차는 기록용입니다. 새 버전에는 절대 `Publish`를 다시 실행하지 않습니다.
 
-버전 0.1.0 / 대상 게임 1.7.0f1 (2026-12-02 [공식 Steam 패치 노트](https://store.steampowered.com/news/app/949230/view/704412002724873322)). 게임 메인 메뉴의 실제 버전도 확인하세요. 모드 의존성은 없습니다. 모드 코드와 UI, 언어는 하나의 패키지로 배포합니다.
+현재 배포 후보 버전 0.2.0 / 대상 게임 1.7.0f1 (2026-12-02 [공식 Steam 패치 노트](https://store.steampowered.com/news/app/949230/view/704412002724873322)). 게임 메인 메뉴의 실제 버전도 확인하세요. 모드 의존성은 없습니다. 모드 코드와 UI, 언어는 하나의 패키지로 배포합니다.
 
 ## 1. 소스 및 썸네일 확인
 
@@ -23,7 +23,7 @@ $config.Publish.Thumbnail.Value
 Test-Path (Join-Path $PWD $config.Publish.Thumbnail.Value)
 ```
 
-현재 ModId는 `174023`이며, Thumbnail은 `Properties/Thumbnail.png`이며 Test-Path는 True여야 합니다. 승인된 512×512 RGB PNG (약 274 KB)는 저장소에 포함되어 있습니다. 별도 복사 불필요. XML의 썸네일 항목은 다음 형식입니다.
+현재 ModId는 `174023`, ModVersion은 `0.2.0`이며, Thumbnail은 `Properties/Thumbnail.png`이며 Test-Path는 True여야 합니다. 승인된 512×512 RGB PNG (약 274 KB)는 저장소에 포함되어 있습니다. 별도 복사 불필요. XML의 썸네일 항목은 다음 형식입니다.
 
 ```xml
 <Thumbnail Value="Properties/Thumbnail.png" />

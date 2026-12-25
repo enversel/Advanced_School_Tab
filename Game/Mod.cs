@@ -25,7 +25,7 @@ namespace AdvancedSchoolTab
             updateSystem.UpdateBefore<AstCapacityBeforeSave,Game.Serialization.BeginPrefabSerializationSystem>(SystemUpdatePhase.Serialize);
             // Overlay buffer writers must run before the renderer consumes their commands.
             updateSystem.UpdateAt<AstOverlaySystem>(SystemUpdatePhase.UIUpdate);
-            Log.Info("AST capacity optimization test candidate loaded; passive education context.");
+            Log.Info("AST v0.2.0 loaded; passive education context and local-demand capacity optimization.");
         }
 
         public void OnDispose()

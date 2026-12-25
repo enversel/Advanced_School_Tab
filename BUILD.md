@@ -1,6 +1,6 @@
 # AST Windows 개발 테스트
 
-**현재 버전은 v0.1.0 최종 배포 후보입니다.** CS2 게임을 종료하고 새 테스트 세이브 사본을 준비합니다. CS2 모딩 툴체인은 게임 옵션의 Modding에서 설치되어 있어야 합니다. .NET 8 SDK(독립 테스트), 게임 툴체인이 지원하는 .NET SDK(실제 모드), Node.js 18 이상이 필요합니다. 각 명령은 순서대로 실행하고 오류 발생 시 그 단계에서 멈춥니다.
+**현재 버전은 v0.2.0 배포 후보입니다.** CS2 게임을 종료하고 새 테스트 세이브 사본을 준비합니다. CS2 모딩 툴체인은 게임 옵션의 Modding에서 설치되어 있어야 합니다. .NET 8 SDK(독립 테스트), 게임 툴체인이 지원하는 .NET SDK(실제 모드), Node.js 18 이상이 필요합니다. 각 명령은 순서대로 실행하고 오류 발생 시 그 단계에서 멈춥니다.
 
 ## 1. 소스 준비
 
@@ -128,9 +128,7 @@ Get-Content $log -Tail 250
 
 ## Capacity optimization test candidate (main)
 
-Do **not** publish this build to PDX until the in-game test matrix in
-[docs/CAPACITY_OPTIMIZATION.md](docs/CAPACITY_OPTIMIZATION.md) passes. Existing PDX
-0.1.0 remains unchanged. Close the game and use a copied save.
+User in-game tests of f356287 passed in Korean and English on 2026-12-25: manual capacity and upkeep, bulk/individual optimization, save/reload and hover. Prepare v0.2.0 on the existing PDX ID using [docs/PUBLISH.md](docs/PUBLISH.md). Close the game and use a copied save.
 
 After pulling main, run these additional independent fixtures before the actual
 Windows SDK build. They exercise the routing and capacity adapter against
@@ -144,6 +142,4 @@ dotnet run --project .\Tests\CapacityAdapterFixtures\CapacityAdapterFixtures.csp
 
 Build the actual mod using the existing commands (C# first, UI last), then
 test same-prefab school isolation, upkeep changes in the native game info
-panel/actual budget, and save/reload before bulk optimization. A game paused
-immediately after load has insufficient school-seeker observation for a
-bulk recommendation: let the simulation run until the estimate is ready.
+panel/actual budget, and save/reload before bulk optimization. A paused map can also compute local demand; wait for the estimate status to become ready before bulk optimization.

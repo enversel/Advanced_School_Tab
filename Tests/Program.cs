@@ -13,7 +13,7 @@ static class Program
     static void Main()
     {
         var E=SchoolTier.Elementary; var H=SchoolTier.HighSchool; var C=SchoolTier.College;
-        Check(SchoolPolicy.DefaultThreshold==100,"default");
+        Check(SchoolPolicy.DefaultThreshold==95,"default");
         Check(SchoolPolicy.ClampThreshold(0)==1 && SchoolPolicy.ClampThreshold(101)==100,"clamp");
         Check(SchoolPolicy.Included(E,99,100,100),"99%");
         Check(!SchoolPolicy.Included(E,100,100,100),"100%");
@@ -50,6 +50,14 @@ static class Program
         Check(SchoolPolicy.CoverageFill(4000)==0&&SchoolPolicy.CoverageFill(5000)==0,"far empty");
         Check(SchoolPolicy.CoverageFill(double.PositiveInfinity)==0,"unreachable empty");
         Check(SchoolPolicy.CoverageFill(2125)==.5f,"linear halfway");
+        Check(SchoolPolicy.DefaultRoadDistance(SchoolTier.Elementary)==4000&&SchoolPolicy.DefaultRoadDistance(SchoolTier.HighSchool)==4000,"school range defaults");
+        Check(SchoolPolicy.DefaultRoadDistance(SchoolTier.College)==8000&&SchoolPolicy.DefaultRoadDistance(SchoolTier.University)==8000,"higher range defaults");
+        Check(SchoolPolicy.ClampRoadDistance(249)==250&&SchoolPolicy.ClampRoadDistance(10001)==10000,"slider bounds");
+        Check(SchoolPolicy.ClampRoadDistance(612)==500&&SchoolPolicy.ClampRoadDistance(625)==750,"250m quantization");
+        Check(SchoolPolicy.CoverageFill(250,250)==0&&SchoolPolicy.CoverageFill(62,250)==1,"minimum range nondegenerate");
+        Check(SchoolPolicy.CoverageFill(4000,8000)>0&&SchoolPolicy.CoverageFill(8000,8000)==0,"university cutoff");
+        var cutoffFlags=CapacityAllocation.Shortages(new[]{1,1},new[]{0},new[]{new CapacityAllocation.Pair(0,0,7999),new CapacityAllocation.Pair(1,0,8000)},maxRoadDistance:8000);
+        Check(cutoffFlags[0]&&!cutoffFlags[1],"capacity configurable cutoff");
         Check(SchoolPolicy.ResidenceAlpha(0)==0 && SchoolPolicy.ResidenceAlpha(8)>SchoolPolicy.ResidenceAlpha(1),"residence density");
 
         // one-way loop: 0 -> 1 -> 2 -> 0, and isolated 3 -> 4
@@ -74,6 +82,77 @@ static class Program
         var cancel=new CancellationToken(true);
         try { net.ToSchools(new[]{new Access(0,60)},cancel); Check(false,"cancel"); }
         catch(OperationCanceledException){Check(true,"cancel");}
+        TestCapacityAllocation();
         Console.WriteLine($"AST core: {count} checks passed.");
+    }
+
+    static CapacityAllocation.Pair Pair(int home, int school, double distance)
+        => new CapacityAllocation.Pair(home, school, distance);
+
+    static void Shortages(int[] demand, int[] seats, CapacityAllocation.Pair[] pairs,
+        string expected, string msg)
+    {
+        var actual = CapacityAllocation.Shortages(demand, seats, pairs);
+        Check(actual.Length == demand.Length && actual.Length == expected.Length,
+            msg + " length");
+        string got = string.Concat(Array.ConvertAll(actual, value => value ? "1" : "0"));
+        Check(got == expected, msg + ": " + got);
+    }
+
+    static void TestCapacityAllocation()
+    {
+        // Same school, nearest first; partially served homes are still red.
+        var demand = new[] { 3, 5, 2 };
+        var seats = new[] { 6 };
+        Shortages(demand, seats,
+            new[] { Pair(2, 0, 1200), Pair(1, 0, 300), Pair(0, 0, 100) },
+            "011", "capacity closest first and partial");
+        Check(demand[0] == 3 && demand[1] == 5 && demand[2] == 2 && seats[0] == 6,
+            "capacity does not mutate caller snapshot");
+
+        Shortages(new[] { 3, 2 }, new[] { 4, 1 },
+            new[] { Pair(0, 0, 100), Pair(1, 0, 200), Pair(1, 1, 500) },
+            "00", "capacity remaining students find fallback school");
+        Shortages(new[] { 5 }, new[] { 2, 3 },
+            new[] { Pair(0, 0, 200), Pair(0, 1, 300) },
+            "0", "capacity household can split across schools");
+        Shortages(new[] { 5 }, new[] { 2, 2 },
+            new[] { Pair(0, 0, 200), Pair(0, 1, 300) },
+            "1", "capacity insufficient even with fallback");
+
+        Shortages(new[] { 3, 3 }, new[] { 3 },
+            new[] { Pair(1, 0, 100), Pair(0, 0, 100) },
+            "01", "capacity distance tie deterministic by home index");
+        Shortages(new[] { 3, 3 }, new[] { 3 },
+            new[] { Pair(0, 0, 100), Pair(1, 0, 100) },
+            "01", "capacity distance tie independent of pair order");
+
+        Shortages(new[] { 1, 1, 1, 1, 1, 0, -1 }, new[] { 0, -1 },
+            new[] { Pair(0, 0, 3999.999), Pair(1, 0, 4000),
+                Pair(2, 0, double.PositiveInfinity), Pair(3, 1, 100),
+                Pair(4, 0, double.NaN), Pair(5, 0, 100), Pair(6, 0, 100),
+                Pair(-1, 0, 100), Pair(7, 0, 100), Pair(1, -1, 0), Pair(1, 3, 0) },
+            "1000000", "capacity below 4km, exact cutoff, unknown and zero demand");
+        Shortages(new[] { 2, 3 }, Array.Empty<int>(), Array.Empty<CapacityAllocation.Pair>(),
+            "00", "capacity no schools no evidence of shortage");
+        Shortages(new[] { 2, 3 }, new[] { 10 },
+            new[] { Pair(0, 0, 100), Pair(0, 0, 100), Pair(1, 0, 1000) },
+            "00", "capacity duplicate pairs do not duplicate demand");
+        Shortages(new[] { 2, 3 }, new[] { 2 },
+            new[] { Pair(0, 0, 100), Pair(1, 0, 1000) },
+            "01", "capacity baseline lacks seats");
+        Shortages(new[] { 2, 3 }, new[] { 2, 3 },
+            new[] { Pair(0, 0, 100), Pair(1, 0, 1000), Pair(1, 1, 200) },
+            "00", "capacity preview expansion resolves shortage");
+        Shortages(new[] { 1, 1 }, new[] { 1 },
+            new[] { Pair(0, 0, -1), Pair(1, 0, 20) },
+            "00", "capacity rejects negative distance");
+        try
+        {
+            CapacityAllocation.Shortages(new[] { 1 }, new[] { 1 },
+                new[] { Pair(0,0,10) }, new CancellationToken(true));
+            Check(false, "capacity cancellation");
+        }
+        catch (OperationCanceledException) { Check(true, "capacity cancellation"); }
     }
 }

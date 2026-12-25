@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using System.Collections.Generic;
 using AdvancedSchoolTab;
 using AdvancedSchoolTab.Core;
 using Unity.Entities;
@@ -71,6 +72,23 @@ static class Program
         mid.Homes.Add(Home(1,road1,.4f));mid.Homes.Add(Home(2,road1,.7f));
         var m=LaneNetwork.Build(mid,CancellationToken.None).Solve(mid,CoverageRequest.Make(new[]{School(3,road2,.5f)},SchoolTier.Elementary,100),CancellationToken.None);
         Check(!m.Bars[0].Unreachable&&m.Bars[1].Unreachable,"mid-lane connection and direction");
+        var forecast=model.Forecast(excluded,new PreviewSite(road1,.7f,1500),CancellationToken.None);
+        Check(forecast!=null&&forecast[0].Fill==0&&forecast[0].Forecast==1,"green improvement from wholly excluded baseline");
+        Check(forecast[1].Forecast==0&&forecast[2].Forecast==0,"preview respects directed paths, no straight-line fallback");
+        Check(excluded.Bars[0].Forecast==0,"preview is read-only");
+        Check(model.Forecast(excluded,new PreviewSite(E(9999),.5f,100),CancellationToken.None)==null,"preview must have actual graph road");
+        var demand=new DemandSnapshot(new Dictionary<Entity,int>{{E(10),2},{E(20),3},{E(30),10}},0,15);
+        var full=School(70,road2,.8f,2,2);
+        var crowdedResult=model.Solve(s,CoverageRequest.Make(new[]{full},SchoolTier.Elementary,95),CancellationToken.None,demand);
+        Check(crowdedResult.CapacityReady&&crowdedResult.Bars[0].Shortage&&crowdedResult.Bars[1].Shortage&&!crowdedResult.Bars[2].Shortage,
+            "full excluded school seats count; proximity demand only; disconnected not red");
+        var relief=model.Forecast(crowdedResult,new PreviewSite(road2,.5f,3),CancellationToken.None);
+        Check(relief!=null&&!relief[0].Shortage&&!relief[1].Shortage,"new seats remove estimated red");
+        var shortRange=model.Solve(s,CoverageRequest.Make(new[]{near},SchoolTier.Elementary,95,250),CancellationToken.None);
+        Check(shortRange.Bars[0].Fill>0&&shortRange.Bars[0].Fill<1,"configured distance range");
+        Check(!CoverageRequest.Make(new[]{near},SchoolTier.Elementary,95,250).Same(CoverageRequest.Make(new[]{near},SchoolTier.Elementary,95,4000)),
+            "option invalidates baseline");
+        Check(CoverageRequest.Make(new[]{otherTier},SchoolTier.University,95).MaxDistance==8000,"higher default range");
         Console.WriteLine($"AST adapter fixtures: {count} checks passed (mock shapes, NOT game SDK).");
     }
 }

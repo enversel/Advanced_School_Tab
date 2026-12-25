@@ -50,3 +50,9 @@
 .ast-coverageBar{border-radius:2rem;overflow:hidden;box-shadow:0 1rem 3rem rgba(0,0,0,.95);}
 .ast-coverageLegend{width:160rem;display:flex;flex-direction:column;background:#152b40;border:1rem solid #9bd8ff;padding:2rem;margin:5rem 0;}
 .ast-coverageLegend i{display:block;height:5rem;background:#299cff;margin:1rem 0;}
+
+.ast-shortage{box-shadow:0 0 3rem #ff4856,0 1rem 3rem rgba(0,0,0,.95);}
+.ast-greenSwatch,.ast-redSwatch{display:inline-block;width:12rem;height:7rem;box-sizing:border-box;border-radius:1rem;}
+.ast-greenSwatch{background:#40f077;border:1rem solid #a8ffb8;}
+.ast-redSwatch{background:#152b40;border:1rem solid #ff4856;}
+.ast-compactCount{position:absolute;right:0;bottom:1rem;min-width:12rem;height:13rem;padding:0 1rem;background:#0c1925;color:white;text-align:center;line-height:13rem;font-size:10rem;font-weight:bold;border-radius:3rem;}

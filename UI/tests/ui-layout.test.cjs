@@ -90,3 +90,19 @@ test("placement bars render opaque blue fills; absent outside placement",()=>{
   values.Hud=JSON.stringify({mode:1,education:true});
   assert.doesNotMatch(render(HUD),/class="ast-coverageBar"/);
 });
+
+test("forecast is incremental green and red frame only on shortage; dynamic cutoff legend",()=>{
+  values.Labels="[]";
+  values.Hud=JSON.stringify({mode:3,tier:4,education:true,preview:2,capacityReady:true,maxDistance:8000});
+  values.CoverageBars=JSON.stringify([["home1",.42,.4,.25,.75,true],["home2",.5,.4,.5,.5,false]]);
+  let html=render(HUD);
+  assert.equal((html.match(/class="ast-previewGain"/g)||[]).length,1);
+  assert.match(html,/left:25%;top:0;height:100%;width:50%;background-color:#40f077/);
+  assert.match(html,/border:1rem solid #ff4856/);
+  assert.match(html,/empty ≥8,000 m/);
+  values.Hud=JSON.stringify({mode:3,tier:1,education:true,preview:0,capacityReady:false,maxDistance:250});
+  values.CoverageBars=JSON.stringify([["home1",.42,.4,0,0,false]]);
+  html=render(HUD);
+  assert.doesNotMatch(html,/class="ast-previewGain"/);
+  assert.match(html,/Full ≤62 m · empty ≥250 m/);
+});

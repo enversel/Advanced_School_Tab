@@ -11,7 +11,7 @@ namespace AdvancedSchoolTab.Core
 
     public static class SchoolPolicy
     {
-        public const int DefaultThreshold = 100;
+        public const int DefaultThreshold = 95;
         public static int ClampThreshold(int value) => Math.Max(1, Math.Min(100, value));
         public static SchoolTier Tier(int v) => v >= 1 && v <= 4 ? (SchoolTier)v : SchoolTier.None;
         public static SchoolFilter FilterFor(SchoolTier tier)
@@ -82,12 +82,24 @@ namespace AdvancedSchoolTab.Core
             }
             return null;
         }
-        // Fixed road-distance scale: full within 250m, linear decline to empty at 4km.
-        // No reachable matching school also has an empty bar.
-        public static float CoverageFill(double metres)
+        public const int MinRoadDistance=250,MaxRoadDistance=10000,DistanceStep=250;
+        public static int DefaultRoadDistance(SchoolTier tier)
+            => tier==SchoolTier.College||tier==SchoolTier.University?8000:4000;
+        public static int ClampRoadDistance(int metres)
         {
-            if (double.IsNaN(metres) || metres < 0 || double.IsPositiveInfinity(metres)) return 0;
-            return (float)Math.Max(0d, Math.Min(1d, (4000d-metres)/3750d));
+            int clamped=Math.Max(MinRoadDistance,Math.Min(MaxRoadDistance,metres));
+            return ((clamped+DistanceStep/2)/DistanceStep)*DistanceStep;
+        }
+        public static int FullCoverageDistance(int maxDistance)
+            => Math.Min(250,ClampRoadDistance(maxDistance)/4);
+        // The same chosen threshold is used for empty coverage bars and the
+        // capacity simulation's no-commute distance. Keep the full region valid
+        // even at the user's minimum setting (250m).
+        public static float CoverageFill(double metres,int maxDistance=4000)
+        {
+            int end=ClampRoadDistance(maxDistance),full=FullCoverageDistance(end);
+            if(double.IsNaN(metres)||metres<0||metres>=end)return 0;
+            return (float)Math.Max(0d,Math.Min(1d,(end-metres)/(end-full)));
         }
         public static float ResidenceAlpha(int count)
             => count <= 0 ? 0 : Math.Min(.95f, .25f + .15f * (float)Math.Log(count + 1, 2));

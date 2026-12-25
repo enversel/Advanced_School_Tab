@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
 using Game.Buildings;
 using Game.Citizens;
 using Game.Common;
@@ -45,12 +47,21 @@ namespace AdvancedSchoolTab
         private readonly HashSet<Entity> encountered = new HashSet<Entity>();
         private readonly HashSet<Entity> pending = new HashSet<Entity>();
         private bool baseline;
+        // A bounded snapshot, not a scan of all city residents. Only actual School.Student
+        // buffers of the placement's education tier contribute, with global deduplication.
+        private SchoolTier demandTier;
+        private List<Entity> demandSchools;
+        private int demandSchoolIndex,demandStudentIndex,demandMissing;
+        private Dictionary<Entity,int> demandHomes;
+        private HashSet<Entity> demandSeen;
+        private DemandSnapshot demandResult;
+        private double nextDemand;
         internal Dictionary<Entity, SchoolRow> Schools { get; private set; } = new Dictionary<Entity, SchoolRow>();
         internal SchoolRegistry(EntityManager em, NameSystem names, EntityQuery schoolQuery)
         { this.em = em; this.names = names; this.schoolQuery = schoolQuery; }
 
         internal void Reset()
-        { Schools.Clear(); encountered.Clear(); pending.Clear(); baseline = false; }
+        { Schools.Clear(); encountered.Clear(); pending.Clear(); baseline = false; StopDemand(); }
 
         internal bool Valid(Entity e) => e != Entity.Null && em.Exists(e) &&
             !em.HasComponent<Deleted>(e) && !em.HasComponent<Temp>(e);
@@ -156,6 +167,60 @@ namespace AdvancedSchoolTab
             foreach (var entity in done) pending.Remove(entity);
         }
 
+        internal void StopDemand()
+        {
+            demandTier=SchoolTier.None;demandSchools=null;demandHomes=null;demandSeen=null;
+            demandResult=null;nextDemand=0;demandSchoolIndex=demandStudentIndex=demandMissing=0;
+        }
+        internal DemandSnapshot PollDemand(SchoolTier tier,double now)
+        {
+            if(tier!=demandTier){StopDemand();demandTier=tier;}
+            if(demandSchools==null&&now>=nextDemand)
+            {
+                demandSchools=Schools.Values.Where(s=>s.Tier==tier).Select(s=>s.Entity)
+                    .OrderBy(e=>e.Index).ToList();
+                demandSchoolIndex=demandStudentIndex=demandMissing=0;
+                demandHomes=new Dictionary<Entity,int>();demandSeen=new HashSet<Entity>();
+            }
+            if(demandSchools==null)return demandResult;
+            var clock=Stopwatch.StartNew();int processed=0;
+            while(demandSchoolIndex<demandSchools.Count)
+            {
+                var school=demandSchools[demandSchoolIndex];
+                if(!Valid(school)||!em.HasBuffer<Student>(school))
+                {demandSchoolIndex++;demandStudentIndex=0;continue;}
+                var buffer=em.GetBuffer<Student>(school,true);
+                while(demandStudentIndex<buffer.Length)
+                {
+                    var citizen=buffer[demandStudentIndex++].m_Student;
+                    if(Valid(citizen)&&demandSeen.Add(citizen))
+                    {
+                        if(TryStudentHome(citizen,out var home))
+                        {demandHomes.TryGetValue(home,out int n);demandHomes[home]=n+1;}
+                        else demandMissing++;
+                    }
+                    if(++processed>=800||((processed&63)==0&&clock.ElapsedMilliseconds>=3))return demandResult;
+                }
+                demandSchoolIndex++;demandStudentIndex=0;
+            }
+            var fresh=new DemandSnapshot(demandHomes,demandMissing,demandSeen.Count);
+            if(!fresh.Same(demandResult))
+            {
+                demandResult=fresh;
+                Mod.Log.Info($"AST student demand: tier={tier}, actual enrolled {fresh.Total}, {fresh.Homes.Count} homes, {fresh.Missing} unknown residences.");
+            }
+            demandSchools=null;demandHomes=null;demandSeen=null;nextDemand=now+12;
+            return demandResult;
+        }
+        private bool TryStudentHome(Entity citizen,out Entity home)
+        {
+            home=Entity.Null;
+            if(!em.HasComponent<HouseholdMember>(citizen))return false;
+            var household=em.GetComponentData<HouseholdMember>(citizen).m_Household;
+            if(!Valid(household)||!em.HasComponent<PropertyRenter>(household))return false;
+            home=em.GetComponentData<PropertyRenter>(household).m_Property;
+            return Valid(home)&&em.HasComponent<ResidentialProperty>(home)&&em.HasComponent<Transform>(home);
+        }
         internal Dictionary<Entity, int> StudentHomes(SchoolRow school, out int missing, out int total)
         {
             var result = new Dictionary<Entity, int>();

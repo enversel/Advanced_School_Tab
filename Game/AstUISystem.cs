@@ -54,8 +54,8 @@ namespace AdvancedSchoolTab
     }
     internal sealed class HudDto
     {
-        public int mode,tier,threshold,state,eligible,total,missing,unreachable,students,unknownHomes;
-        public bool education,panelConnected;
+        public int mode,tier,threshold,state,eligible,total,missing,unreachable,students,unknownHomes,preview,missingDemand,maxDistance;
+        public bool education,panelConnected,capacityReady;
         public string selectedName;
     }
     public sealed partial class AstUISystem : UISystemBase
@@ -64,7 +64,7 @@ namespace AdvancedSchoolTab
         private ToolSystem tools;
         private PrefabSystem prefabs;
         private NameSystem names;
-        private EntityQuery schoolQuery, edgeQuery, nodeQuery, homeQuery, infoQuery;
+        private EntityQuery schoolQuery, edgeQuery, nodeQuery, homeQuery, infoQuery, previewQuery;
         private InfoviewPrefab education;
         private SchoolRegistry registry;
         private CoverageController coverage;
@@ -76,7 +76,7 @@ namespace AdvancedSchoolTab
         private bool ready,panelConnected,loggedInfo;
         private double nextSchoolRefresh,nextResidences,nextLabel,nextBars;
         private string lastContext="";
-        private string lastFault="";
+        private string lastFault="",lastPreviewProbe="";
         private int missingHomes,totalStudents;
         private List<Shade> residenceShades=new List<Shade>();
         private ValueBinding<string> labelsBinding,hudBinding,barsBinding;
@@ -105,6 +105,10 @@ namespace AdvancedSchoolTab
             homeQuery=GetEntityQuery(new EntityQueryDesc {
                 All=new[]{ComponentType.ReadOnly<ResidentialProperty>(),ComponentType.ReadOnly<Building>(),ComponentType.ReadOnly<Transform>()},
                 None=new[]{ComponentType.ReadOnly<Temp>(),ComponentType.ReadOnly<Deleted>()}});
+            previewQuery=GetEntityQuery(new EntityQueryDesc {
+                All=new[]{ComponentType.ReadOnly<Temp>(),ComponentType.ReadOnly<Building>(),
+                    ComponentType.ReadOnly<PrefabRef>(),ComponentType.ReadOnly<Transform>()},
+                None=new[]{ComponentType.ReadOnly<Deleted>(),ComponentType.ReadOnly<Owner>()}});
             infoQuery=GetEntityQuery(ComponentType.ReadOnly<InfoviewData>(),ComponentType.ReadOnly<PrefabData>());
             registry=new SchoolRegistry(EntityManager,names,schoolQuery);
             coverage=new CoverageController(EntityManager,edgeQuery,nodeQuery,homeQuery);
@@ -140,7 +144,7 @@ namespace AdvancedSchoolTab
             nextSchoolRefresh=nextResidences=nextLabel=nextBars=0;
             lastBarCount=-1;
             residenceShades.Clear();missingHomes=totalStudents=0;
-            lastContext="";lastFault="";
+            lastContext="";lastFault="";lastPreviewProbe="";
             filters=SchoolFilter.All;
             filterBinding?.Update((int)filters);
             PublishOff();
@@ -182,10 +186,45 @@ namespace AdvancedSchoolTab
                 EntityManager.HasComponent<ServiceUpgradeData>(p))return SchoolTier.None;
             return registry.PrefabTier(p);
         }
+        private void PreviewProbe(string status)
+        {
+            if(lastPreviewProbe==status)return;
+            lastPreviewProbe=status;Mod.Log.Info("AST placement preview: "+status);
+        }
+        private PreviewSite? ReadPreview(SchoolTier tier)
+        {
+            // Use the game's actual temporary building and its resolved road
+            // connection. Do not infer an edge from mouse position or Euclidean
+            // proximity (wrong for bridges, parallel roads and intersections).
+            var active=tools.activePrefab;
+            if(active==null||!prefabs.TryGetEntity(active,out var p)||!registry.Valid(p)||
+                !EntityManager.HasComponent<SchoolData>(p)||registry.PrefabTier(p)!=tier){PreviewProbe("active school prefab unavailable");return null;}
+            int capacity=EntityManager.GetComponentData<SchoolData>(p).m_StudentCapacity;
+            if(capacity<=0){PreviewProbe("active school capacity unavailable");return null;}
+            PreviewSite? found=null;int matches=0;
+            using(var entities=previewQuery.ToEntityArray(Unity.Collections.Allocator.Temp))
+                foreach(var e in entities)
+                {
+                    var temp=EntityManager.GetComponentData<Temp>(e);
+                    if(temp.m_Original!=Entity.Null||(temp.m_Flags&TempFlags.Delete)!=0||
+                        EntityManager.GetComponentData<PrefabRef>(e).m_Prefab!=p)continue;
+                    matches++;var b=EntityManager.GetComponentData<Building>(e);var road=b.m_RoadEdge;
+                    if(road==Entity.Null||!EntityManager.Exists(road))continue;
+                    // The tool can reference a temporary copy of an existing road.
+                    if(EntityManager.HasComponent<Temp>(road))road=EntityManager.GetComponentData<Temp>(road).m_Original;
+                    if(!registry.Valid(road)||!EntityManager.HasComponent<Road>(road)||
+                        !math.isfinite(b.m_CurvePosition)||b.m_CurvePosition<0||b.m_CurvePosition>1)continue;
+                    var site=new PreviewSite(road,(float)Math.Round(b.m_CurvePosition,3),capacity,p);
+                    if(found.HasValue&&!found.Value.Equals(site)){PreviewProbe("ambiguous temporary school buildings");return null;}
+                    found=site;
+                }
+            PreviewProbe(found.HasValue?"resolved temporary school road connection":matches>0?"temporary school has no resolved car road":"no matching temporary school building");
+            return found;
+        }
         [Preserve] protected override void OnUpdate()
         {
             if(!Mod.Loaded||!ready||tools.actionMode!=GameMode.Game)
-            {markers?.SetActive(false);if(mode!=AstMode.Off){coverage.Stop();residenceShades.Clear();mode=AstMode.Off;} PublishOff();return;}
+            {markers?.SetActive(false);if(mode!=AstMode.Off){coverage.Stop();registry.StopDemand();residenceShades.Clear();mode=AstMode.Off;} PublishOff();return;}
             try
             {
                 double now=UnityEngine.Time.realtimeSinceStartupAsDouble;
@@ -203,7 +242,7 @@ namespace AdvancedSchoolTab
                 AstMode next=SchoolPolicy.Context(true,edu,currentTier,hasSchool);
                 if(next!=mode||selected!=selectedEntity||currentTier!=placement)
                 {
-                    if(mode==AstMode.Placement&&next!=AstMode.Placement)coverage.Stop();
+                    if(mode==AstMode.Placement&&next!=AstMode.Placement){coverage.Stop();registry.StopDemand();lastPreviewProbe="";}
                     residenceShades.Clear();missingHomes=totalStudents=0;
                     nextResidences=nextLabel=nextBars=0;
                     lastBarCount=-1;UpdateBars("[]");
@@ -234,9 +273,11 @@ namespace AdvancedSchoolTab
                 else { residenceShades.Clear();missingHomes=totalStudents=0; }
 
                 int threshold=Mod.Settings?.CoverageExclusionPercent??SchoolPolicy.DefaultThreshold;
+                int maxDistance=Mod.Settings?.DistanceFor(placement)??SchoolPolicy.DefaultRoadDistance(placement);
                 if(mode==AstMode.Placement)
                 {
-                    coverage.Tick(now,CoverageRequest.Make(registry.Schools.Values,placement,threshold));
+                    var demand=registry.PollDemand(placement,now);
+                    coverage.Tick(now,CoverageRequest.Make(registry.Schools.Values,placement,threshold,maxDistance),demand,ReadPreview(placement));
                     if(coverage.Result==null){UpdateBars("[]");lastBarCount=-1;}
                     else if(now>=nextBars){PublishBars();nextBars=now+.06;}
                 }
@@ -248,11 +289,14 @@ namespace AdvancedSchoolTab
                     nextLabel=now+.045;
                 }
                 var hud=new HudDto{mode=(int)mode,tier=(int)(mode==AstMode.Placement?placement:hasSchool?school.Tier:SchoolTier.None),
-                    education=edu,panelConnected=panelConnected,threshold=threshold,
+                    education=edu,panelConnected=panelConnected,threshold=threshold,maxDistance=maxDistance,
                     state=(int)(mode==AstMode.Placement?coverage.State:CoverageState.Ready),
                     eligible=coverage.Result?.EligibleSchools??0,total=coverage.Result?.TotalSchools??0,
                     missing=(coverage.Result?.UnknownSchools??0)+(coverage.Result?.MissingSchoolAccess??0)+(coverage.Result?.MissingHomeAccess??0),
                     unreachable=coverage.Result?.Unreachable??0,students=totalStudents,unknownHomes=missingHomes,
+                    preview=mode==AstMode.Placement?coverage.PreviewStatus:0,
+                    capacityReady=mode==AstMode.Placement&&(coverage.Result?.CapacityReady??false),
+                    missingDemand=mode==AstMode.Placement?(coverage.Result?.MissingDemand??0):0,
                     selectedName=mode==AstMode.Selected&&hasSchool&&SchoolPolicy.Visible(school.Tier,filters)?names.GetRenderedLabelName(selected):null};
                 UpdateHud(JsonConvert.SerializeObject(hud));
             }
@@ -261,7 +305,7 @@ namespace AdvancedSchoolTab
                 // No repeated error storms, stale overlay or writes after an unexpected SDK incompatibility.
                 string key=error.GetType().FullName+":"+error.Message;
                 if(lastFault!=key){lastFault=key;Mod.Log.Error(error);}
-                coverage.Stop();residenceShades.Clear();mode=AstMode.Off;markers?.SetActive(false);
+                coverage.Stop();registry.StopDemand();residenceShades.Clear();mode=AstMode.Off;markers?.SetActive(false);
                 ready=false;PublishOff();
             }
         }
@@ -299,11 +343,11 @@ namespace AdvancedSchoolTab
             // Compact tuples limit binding size on large city views. Positions
             // use the same projection as the game-tested school label layer.
             var rows=new List<object[]>();
-            foreach(var bar in result.Bars)
+            foreach(var bar in coverage.DisplayBars)
             {
                 if(!CameraProjection.TryProject(matrix,bar.Position,out float x,out float y))continue;
                 rows.Add(new object[]{bar.Entity.Index+":"+bar.Entity.Version,
-                    Math.Round(x,5),Math.Round(y,5),Math.Round(bar.Fill,3)});
+                    Math.Round(x,5),Math.Round(y,5),Math.Round(bar.Fill,3),Math.Round(bar.Forecast,3),bar.Shortage});
             }
             if(lastBarCount<0||(lastBarCount==0&&rows.Count>0))
             {Mod.Log.Info($"AST coverage bars: {rows.Count}/{result.Bars.Count} visible residences; tier={placement}.");lastBarCount=rows.Count;}

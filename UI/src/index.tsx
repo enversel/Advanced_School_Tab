@@ -88,15 +88,24 @@ function Labels(){
   const bars=layoutBars(Array.isArray(rawBars)?rawBars:[],placed,width,height,rem,!!state.education,panelRight);
   return <div className="ast-worldLabels" aria-hidden="true" style={worldLayer}>
     <div ref={ruler} style={{position:"absolute",width:"100rem",height:"1rem",visibility:"hidden",pointerEvents:"none"}}/>
-    {bars.map(([id,x,y,fill])=><div key={id} className="ast-coverageBar" style={{position:"absolute",left:(100*x)+"%",top:(100*y)+"%",width:barWidth+"rem",height:barHeight+"rem",transform:"translate(-50%,-100%)",backgroundColor:"#152b40",border:"1rem solid #9bd8ff",boxSizing:"border-box",pointerEvents:"none"}}>
-      <div style={{height:"100%",width:(100*fill)+"%",backgroundColor:"#299cff"}}/>
-    </div>)}
+    {bars.map(([id,x,y,fill,forecast,shortage])=>{
+      const improved=Math.max(0,(forecast??fill)-fill);
+      return <div key={id} className={"ast-coverageBar"+(shortage?" ast-shortage":"")} style={{position:"absolute",left:(100*x)+"%",top:(100*y)+"%",width:barWidth+"rem",height:barHeight+"rem",transform:"translate(-50%,-100%)",backgroundColor:"#152b40",border:"1rem solid "+(shortage?"#ff4856":"#9bd8ff"),boxSizing:"border-box",pointerEvents:"none"}}>
+        <div style={{height:"100%",width:(100*fill)+"%",backgroundColor:"#299cff"}}/>
+        {improved>0&&<div className="ast-previewGain" style={{position:"absolute",left:(100*fill)+"%",top:0,height:"100%",width:(100*improved)+"%",backgroundColor:"#40f077"}}/>}
+      </div>;
+    })}
+    {placed.map(({label:l,anchorX,anchorY})=>{
+      const dx=(l.x-anchorX)*width,dy=(l.y-anchorY)*height,len=Math.hypot(dx,dy);
+      if(len<9*rem)return null;
+      return <div key={"leader:"+l.id} style={{position:"absolute",left:(100*anchorX)+"%",top:(100*anchorY)+"%",width:len/rem+"rem",height:"1rem",backgroundColor:"rgba(218,232,244,.65)",transformOrigin:"0 50%",transform:"rotate("+Math.atan2(dy,dx)+"rad)",pointerEvents:"none"}}/>;
+    })}
     {placed.map(({label:l,compact})=>{
       const pct=percent(l.ratio);
       const art=schoolIcons[l.tier===1?0:l.tier===2?1:2];
       const name=(l.count||1)>1?t(types[l.tier]+"Group",groupNames[l.tier]).replace("{0}",String(l.count)):l.name?.trim()||t(types[l.tier],enTypes[l.tier]);
       const position={left:(100*l.x)+"%",top:(100*l.y)+"%"};
-      if(compact)return <div key={l.id} className="ast-compactBadge" style={{...position,position:"absolute",width:compactSize+"rem",height:compactSize+"rem",transform:"translate(-50%,-100%)"}}><img src={art} className="ast-schoolIcon" alt=""/></div>;
+      if(compact)return <div key={l.id} className="ast-compactBadge" style={{...position,position:"absolute",width:compactSize+"rem",height:compactSize+"rem",transform:"translate(-50%,-100%)"}}><img src={art} className="ast-schoolIcon" alt=""/>{(l.count||1)>1&&<span className="ast-compactCount">{l.count}</span>}</div>;
       return <div key={l.id} className={"ast-schoolBadge"+(l.selected?" ast-selected":"")}
         style={{...badgeLayout,...position}}>
         <div className="ast-labelCard">
@@ -123,6 +132,8 @@ function Legend(){
   if(!state.mode)return null;
   const isPlacement=state.mode===3;
   const isSelected=state.mode===2&&!!state.selectedName;
+  const maxDistance=state.maxDistance||(state.tier===3||state.tier===4?8000:4000);
+  const fullDistance=Math.min(250,Math.floor(maxDistance/4));
   if(!isPlacement&&!isSelected)return null;
   const statuses=["","Calculating","NoSchools","AllExcluded","MissingData","Unsupported"];
   const messages=["","Calculating road network…","No schools of this type","No schools below exclusion threshold",
@@ -131,11 +142,18 @@ function Legend(){
     {isPlacement&&<>
       <strong>{t("Coverage","Road distance to eligible schools")}</strong>
       <span>{t(types[state.tier||0],enTypes[state.tier||0])} · {state.eligible||0}/{state.total||0}</span>
-      {(state.tier===1||state.tier===2)&&<span>{t("Threshold","Exclude at or above")} {state.threshold||100}%</span>}
+      {(state.tier===1||state.tier===2)&&<span>{t("Threshold","Exclude at or above")} {state.threshold||95}%</span>}
       {!!state.state&&<span className="ast-warning">{t(statuses[state.state],messages[state.state])}</span>}
       {!!state.missing&&<span>{t("MissingData","Some school or road access data is unavailable")} ({state.missing})</span>}
       <div className="ast-coverageLegend"><i style={{width:"100%"}}/><i style={{width:"55%"}}/><i style={{width:"8%"}}/></div>
-      <span>{t("CoverageScale","Full ≤250 m · empty ≥4 km")}</span>
+      <span>{t("CoverageScale","Full ≤{0} m · empty ≥{1} m").replace("{0}",fullDistance.toLocaleString()).replace("{1}",maxDistance.toLocaleString())}</span>
+      <span><i className="ast-greenSwatch"/> {t("PreviewGain","Green: predicted improvement")}</span>
+      {state.preview===1&&<span className="ast-warning">{t("PreviewCalculating","Calculating placement preview…")}</span>}
+      {!state.preview&&<span>{t("PreviewRoad","Connect preview to a road to estimate")}</span>}
+      {state.preview===3&&<span className="ast-warning">{t("PreviewUnavailable","Preview road connection unavailable")}</span>}
+      {state.capacityReady?<span><i className="ast-redSwatch"/> {t("CapacityShortage","Red frame: estimated seat shortage")}</span>:
+        <span>{t("CapacityPending","Student/capacity estimate not yet available")}</span>}
+      {!!state.missingDemand&&<span>{t("DemandMissing","Student residences unknown")} ({state.missingDemand})</span>}
       {!!state.unreachable&&<span><i className="ast-unreachable"/> {t("Unreachable","Unreachable road access")} ({state.unreachable})</span>}
     </>}
     {isSelected&&<>

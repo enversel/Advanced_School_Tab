@@ -39,13 +39,37 @@ namespace AdvancedSchoolTab
     {
         internal readonly Entity Entity;
         internal readonly float3 Position;
-        internal readonly float Fill;
-        internal readonly bool Unreachable;
-        internal CoverageBar(HomeRow home, float fill, bool unreachable=false)
+        internal readonly float Fill, Forecast;
+        internal readonly bool Unreachable, Shortage;
+        internal CoverageBar(HomeRow home, float fill, bool unreachable=false, float? forecast=null, bool shortage=false)
         {
             Entity=home.Entity;Position=home.Position+new float3(0,home.MarkerHeight,0);
-            Fill=fill;Unreachable=unreachable;
+            Fill=fill;Forecast=forecast??fill;Unreachable=unreachable;Shortage=shortage;
         }
+    }
+    internal sealed class DemandSnapshot
+    {
+        internal readonly Dictionary<Entity,int> Homes;
+        internal readonly int Missing,Total;
+        internal DemandSnapshot(Dictionary<Entity,int> homes,int missing,int total)
+        {Homes=homes;Missing=missing;Total=total;}
+        internal bool Same(DemandSnapshot other)
+        {
+            if(other==null||Missing!=other.Missing||Total!=other.Total||Homes.Count!=other.Homes.Count)return false;
+            foreach(var kv in Homes)if(!other.Homes.TryGetValue(kv.Key,out int n)||n!=kv.Value)return false;
+            return true;
+        }
+    }
+    internal readonly struct PreviewSite : IEquatable<PreviewSite>
+    {
+        internal readonly Entity Road,Prefab;
+        internal readonly float Position;
+        internal readonly int Capacity;
+        internal PreviewSite(Entity road,float position,int capacity,Entity prefab=default)
+        {Road=road;Position=position;Capacity=capacity;Prefab=prefab;}
+        public bool Equals(PreviewSite other)=>Road==other.Road&&Position==other.Position&&Capacity==other.Capacity&&Prefab==other.Prefab;
+        public override bool Equals(object obj)=>obj is PreviewSite site&&Equals(site);
+        public override int GetHashCode()=>Road.GetHashCode()^Position.GetHashCode()^Capacity^Prefab.GetHashCode();
     }
 
     internal sealed class RawLane
@@ -278,9 +302,19 @@ namespace AdvancedSchoolTab
             }
             return access;
         }
-        internal CoverageResult Solve(CaptureData snapshot,CoverageRequest request,CancellationToken token)
+        internal CoverageResult Solve(CaptureData snapshot,CoverageRequest request,CancellationToken token,DemandSnapshot demand=null)
         {
-            var answer=new CoverageResult{TotalSchools=request.Total,EligibleSchools=request.Schools.Count,UnknownSchools=request.Unknown};
+            var answer=new CoverageResult{TotalSchools=request.Total,EligibleSchools=request.Schools.Count,UnknownSchools=request.Unknown,
+                Homes=snapshot.Homes, MissingDemand=demand?.Missing??0, MaxDistance=request.MaxDistance};
+            int n=snapshot.Homes.Count;
+            answer.AccessRows=new List<Access>[n];
+            answer.BaseFill=new float[n];answer.Known=new bool[n];answer.UnreachableRows=new bool[n];
+            for(int i=0;i<n;i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var h=snapshot.Homes[i];answer.AccessRows[i]=Accesses(h.Road,h.RoadPosition);
+                if(answer.AccessRows[i].Count==0)answer.MissingHomeAccess++;
+            }
             if(request.Total==0)answer.State=CoverageState.NoSchools;
             else if(request.Schools.Count==0)answer.State=request.Unknown>0?CoverageState.MissingData:CoverageState.AllExcluded;
             else if(ArcCount==0||RoadCount==0)answer.State=CoverageState.Unsupported;
@@ -293,53 +327,137 @@ namespace AdvancedSchoolTab
                     if(a.Count==0)answer.MissingSchoolAccess++;
                     else seeds.AddRange(a);
                 }
-                if(seeds.Count==0){answer.State=CoverageState.MissingData;return answer;}
-                var distance=graph.ToSchools(seeds,token);
-                answer.State=(answer.UnknownSchools+answer.MissingSchoolAccess)>0?CoverageState.MissingData:CoverageState.Ready;
-                foreach(var home in snapshot.Homes)
+                if(seeds.Count==0)answer.State=CoverageState.MissingData;
+                else
+                {
+                    var distance=graph.ToSchools(seeds,token);
+                    answer.State=(answer.UnknownSchools+answer.MissingSchoolAccess)>0?CoverageState.MissingData:CoverageState.Ready;
+                    for(int i=0;i<n;i++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var a=answer.AccessRows[i];
+                        if(a.Count==0)continue;
+                        double d=distance.From(a);
+                        answer.Known[i]=true;answer.BaseFill[i]=SchoolPolicy.CoverageFill(d,request.MaxDistance);
+                        answer.UnreachableRows[i]=double.IsPositiveInfinity(d);
+                        if(answer.UnreachableRows[i])answer.Unreachable++;
+                    }
+                }
+            }
+            if(answer.State==CoverageState.NoSchools||answer.State==CoverageState.AllExcluded)
+                for(int i=0;i<n;i++)answer.Known[i]=true;
+            // Capacity shortage is a separate nearest-first simulation, based on actual
+            // enrolled pupils in this tier. Full existing schools still serve students,
+            // so include their FULL effective capacity, independent of distance exclusion.
+            if(demand!=null&&request.CapacityComplete&&ArcCount>0&&RoadCount>0)
+            {
+                var homeDemand=new int[n];
+                for(int i=0;i<n;i++)demand.Homes.TryGetValue(snapshot.Homes[i].Entity,out homeDemand[i]);
+                var pairs=new List<CapacityAllocation.Pair>();
+                var capacities=new int[request.CapacitySites.Count];
+                bool complete=true;
+                for(int j=0;j<request.CapacitySites.Count;j++)
                 {
                     token.ThrowIfCancellationRequested();
-                    var a=Accesses(home.Road,home.RoadPosition);
-                    if(a.Count==0){answer.MissingHomeAccess++;continue;}
-                    double d=distance.From(a);bool noPath=double.IsPositiveInfinity(d);
-                    if(noPath)answer.Unreachable++;
-                    answer.Bars.Add(new CoverageBar(home,SchoolPolicy.CoverageFill(d),noPath));
+                    var site=request.CapacitySites[j];capacities[j]=site.Capacity;
+                    var a=Accesses(site.Road,site.Position);
+                    if(a.Count==0){complete=false;break;}
+                    var distances=graph.ToSchools(a,token);
+                    for(int i=0;i<n;i++)
+                    {
+                        if((i&255)==0)token.ThrowIfCancellationRequested();
+                        if(homeDemand[i]<=0||answer.AccessRows[i].Count==0)continue;
+                        var d=distances.From(answer.AccessRows[i]);
+                        if(d<request.MaxDistance)pairs.Add(new CapacityAllocation.Pair(i,j,d));
+                    }
                 }
-                return answer;
+                if(complete)
+                {
+                    answer.Demand=homeDemand;answer.Capacities=capacities;answer.CapacityPairs=pairs;
+                    answer.BaselineShortage=CapacityAllocation.Shortages(homeDemand,capacities,pairs,token,request.MaxDistance);
+                }
             }
-            // When there genuinely are no matching/eligible schools, show all
-            // homes empty. Do not present missing/unsupported data as a computed distance.
-            if(answer.State==CoverageState.NoSchools||answer.State==CoverageState.AllExcluded)
-                foreach(var home in snapshot.Homes)
-                {token.ThrowIfCancellationRequested();answer.Bars.Add(new CoverageBar(home,0f));}
+            answer.Bars.AddRange(BuildBars(answer,null,answer.BaselineShortage));
             return answer;
+        }
+        private static List<CoverageBar> BuildBars(CoverageResult baseline,float[] forecast,bool[] shortage)
+        {
+            var bars=new List<CoverageBar>();
+            for(int i=0;i<baseline.Homes.Count;i++)
+            {
+                if(!baseline.Known[i])continue;
+                var fill=baseline.BaseFill[i];
+                bars.Add(new CoverageBar(baseline.Homes[i],fill,baseline.UnreachableRows[i],
+                    forecast==null?fill:forecast[i],shortage!=null&&shortage[i]));
+            }
+            return bars;
+        }
+        // Only one additional source is evaluated per preview. The expensive network
+        // and all existing school-to-home pairs remain immutable and reusable.
+        internal List<CoverageBar> Forecast(CoverageResult baseline,PreviewSite site,CancellationToken token)
+        {
+            var seeds=Accesses(site.Road,site.Position);
+            if(seeds.Count==0||baseline.AccessRows==null)return null;
+            var distance=graph.ToSchools(seeds,token);
+            int n=baseline.Homes.Count;
+            var forecast=new float[n];
+            var pairs=baseline.CapacityPairs!=null?new List<CapacityAllocation.Pair>(baseline.CapacityPairs):null;
+            for(int i=0;i<n;i++)
+            {
+                if((i&255)==0)token.ThrowIfCancellationRequested();
+                double d=distance.From(baseline.AccessRows[i]);
+                forecast[i]=Math.Max(baseline.BaseFill[i],SchoolPolicy.CoverageFill(d,baseline.MaxDistance));
+                if(pairs!=null&&baseline.Demand[i]>0&&d<baseline.MaxDistance)
+                    pairs.Add(new CapacityAllocation.Pair(i,baseline.Capacities.Length,d));
+            }
+            bool[] shortage=null;
+            if(pairs!=null)
+            {
+                var caps=new int[baseline.Capacities.Length+1];
+                Array.Copy(baseline.Capacities,caps,baseline.Capacities.Length);
+                caps[caps.Length-1]=site.Capacity;
+                shortage=CapacityAllocation.Shortages(baseline.Demand,caps,pairs,token,baseline.MaxDistance);
+            }
+            return BuildBars(baseline,forecast,shortage);
         }
     }
     internal sealed class CoverageRequest
     {
         internal readonly struct Site
         {
-            internal readonly Entity Entity,Road; internal readonly float Position;
-            internal Site(Entity entity,Entity road,float position){Entity=entity;Road=road;Position=position;}
+            internal readonly Entity Entity,Road; internal readonly float Position; internal readonly int Capacity;
+            internal Site(Entity entity,Entity road,float position,int capacity=0){Entity=entity;Road=road;Position=position;Capacity=capacity;}
         }
-        internal int Total,Unknown;
+        internal int Total,Unknown,MaxDistance;
         internal SchoolTier Tier;
         internal readonly List<Site> Schools=new List<Site>();
-        internal static CoverageRequest Make(IEnumerable<SchoolRow> rows,SchoolTier tier,int limit)
+        internal readonly List<Site> CapacitySites=new List<Site>();
+        internal bool CapacityComplete=true;
+        internal static CoverageRequest Make(IEnumerable<SchoolRow> rows,SchoolTier tier,int limit,int? maxDistance=null)
         {
-            var r=new CoverageRequest{Tier=tier};
+            var r=new CoverageRequest{Tier=tier,MaxDistance=SchoolPolicy.ClampRoadDistance(maxDistance??SchoolPolicy.DefaultRoadDistance(tier))};
             foreach(var row in rows)
             {
                 if(row.Tier!=tier)continue;r.Total++;
+                if(row.Capacity.HasValue&&row.Capacity.Value>=0)
+                    r.CapacitySites.Add(new Site(row.Entity,row.Road,row.RoadPosition,row.Capacity.Value));
+                else r.CapacityComplete=false;
                 if(SchoolPolicy.UsesThreshold(tier)&&(!row.Students.HasValue||!row.Capacity.HasValue)){r.Unknown++;continue;}
                 if(SchoolPolicy.Included(tier,row.Students,row.Capacity,limit))r.Schools.Add(new Site(row.Entity,row.Road,row.RoadPosition));
             }
             r.Schools.Sort((a,b)=>a.Entity.Index.CompareTo(b.Entity.Index));
+            r.CapacitySites.Sort((a,b)=>a.Entity.Index.CompareTo(b.Entity.Index));
             return r;
         }
         internal bool Same(CoverageRequest other)
         {
-            if(other==null||Tier!=other.Tier||Total!=other.Total||Unknown!=other.Unknown||Schools.Count!=other.Schools.Count)return false;
+            if(other==null||Tier!=other.Tier||MaxDistance!=other.MaxDistance||Total!=other.Total||Unknown!=other.Unknown||Schools.Count!=other.Schools.Count||
+                CapacityComplete!=other.CapacityComplete||CapacitySites.Count!=other.CapacitySites.Count)return false;
+            for(int i=0;i<CapacitySites.Count;i++)
+            {
+                var a=CapacitySites[i];var b=other.CapacitySites[i];
+                if(a.Entity!=b.Entity||a.Road!=b.Road||a.Position!=b.Position||a.Capacity!=b.Capacity)return false;
+            }
             for(int i=0;i<Schools.Count;i++)
             {
                 var a=Schools[i];var b=other.Schools[i];
@@ -353,6 +471,14 @@ namespace AdvancedSchoolTab
         internal CoverageState State;
         internal int TotalSchools,EligibleSchools,UnknownSchools,MissingSchoolAccess,MissingHomeAccess,Unreachable;
         internal readonly List<CoverageBar> Bars=new List<CoverageBar>();
+        internal IReadOnlyList<HomeRow> Homes=Array.Empty<HomeRow>();
+        internal List<Access>[] AccessRows;
+        internal float[] BaseFill;
+        internal bool[] Known,UnreachableRows,BaselineShortage;
+        internal int[] Demand,Capacities;
+        internal List<CapacityAllocation.Pair> CapacityPairs;
+        internal int MissingDemand,MaxDistance;
+        internal bool CapacityReady=>BaselineShortage!=null;
     }
 
     // Poll network topology in bounded snapshots only during placement, not on each cursor move.
@@ -365,6 +491,15 @@ namespace AdvancedSchoolTab
         private CaptureData snapshot;
         private LaneNetwork network;
         private CoverageRequest request;
+        private DemandSnapshot currentDemand;
+        private Task<List<CoverageBar>> previewTask;
+        private CancellationTokenSource previewCancellation;
+        private PreviewSite? taskSite,completedSite;
+        private double nextPreview,nextPreviewLog;
+        private List<CoverageBar> previewBars;
+        internal int PreviewStatus {get;private set;} // 0 no road, 1 calculating, 2 ready, 3 unresolved road
+        internal IReadOnlyList<CoverageBar> DisplayBars=>previewBars!=null?(IReadOnlyList<CoverageBar>)previewBars:
+            Result!=null?(IReadOnlyList<CoverageBar>)Result.Bars:Array.Empty<CoverageBar>();
         private Task<(LaneNetwork network,CoverageResult result)> task;
         private CancellationTokenSource cancellation;
         private double nextCapture;
@@ -372,11 +507,11 @@ namespace AdvancedSchoolTab
         internal CoverageController(EntityManager em,EntityQuery edges,EntityQuery nodes,EntityQuery homes)
         {this.em=em;this.edges=edges;this.nodes=nodes;this.homes=homes;}
         internal CoverageState State=>Result?.State??CoverageState.Calculating;
-        internal void Tick(double now,CoverageRequest desired)
+        internal void Tick(double now,CoverageRequest desired,DemandSnapshot demand=null,PreviewSite? preview=null)
         {
-            if(!desired.Same(request))
+            if(!desired.Same(request)||!ReferenceEquals(demand,currentDemand))
             {
-                CancelTask();request=desired;Result=null;
+                CancelTask();CancelPreview();request=desired;currentDemand=demand;Result=null;
             }
             if(capture==null&&(snapshot==null||now>=nextCapture))
             {
@@ -389,7 +524,7 @@ namespace AdvancedSchoolTab
                 bool sameLanes = snapshot != null && EquivalentLanes(snapshot,fresh);
                 if(!sameLanes || !EquivalentHomes(snapshot,fresh))
                 {
-                    CancelTask();snapshot=fresh;if(!sameLanes)network=null;Result=null;
+                    CancelTask();CancelPreview();snapshot=fresh;if(!sameLanes)network=null;Result=null;
                 }
             }
             if(task!=null&&task.IsCompleted)
@@ -406,14 +541,58 @@ namespace AdvancedSchoolTab
             }
             if(task==null&&snapshot!=null&&Result==null)
             {
-                var snap=snapshot;var current=request;var cached=network;
+                var snap=snapshot;var current=request;var cached=network;var students=currentDemand;
                 cancellation=new CancellationTokenSource();var token=cancellation.Token;
                 task=Task.Run(()=>
                 {
                     var g=cached??LaneNetwork.Build(snap,token);
-                    return (g,g.Solve(snap,current,token));
+                    return (g,g.Solve(snap,current,token,students));
                 },token);
             }
+            TickPreview(now,preview);
+        }
+        private void TickPreview(double now,PreviewSite? preview)
+        {
+            if(!preview.HasValue)
+            {
+                CancelPreview();PreviewStatus=0;return;
+            }
+            if(Result==null||network==null){PreviewStatus=1;return;}
+            if(!completedSite.Equals(preview)){previewBars=null;completedSite=null;}
+            if(previewTask!=null&&previewTask.IsCompleted)
+            {
+                try
+                {
+                    var outcome=previewTask.GetAwaiter().GetResult();
+                    if(taskSite.Equals(preview))
+                    {
+                        previewBars=outcome;completedSite=preview;
+                        PreviewStatus=outcome!=null?2:3;
+                        if(outcome!=null&&now>=nextPreviewLog){Mod.Log.Info($"AST placement forecast: {outcome.Count(b=>b.Forecast>b.Fill)} improved homes, {outcome.Count(b=>b.Shortage)} shortage homes.");nextPreviewLog=now+2;}
+                    }
+                }
+                catch(OperationCanceledException){}
+                catch(Exception ex){Mod.Log.Error(ex);completedSite=preview;PreviewStatus=3;}
+                previewTask=null;previewCancellation?.Dispose();previewCancellation=null;taskSite=null;
+            }
+            if(completedSite.Equals(preview)){PreviewStatus=previewBars!=null?2:3;return;}
+            PreviewStatus=1;
+            if(previewTask==null&&now>=nextPreview)
+            {
+                var g=network;var baseline=Result;var site=preview.Value;
+                taskSite=preview;nextPreview=now+.16;
+                previewCancellation=new CancellationTokenSource();var token=previewCancellation.Token;
+                previewTask=Task.Run(()=>g.Forecast(baseline,site,token),token);
+            }
+        }
+        private void CancelPreview()
+        {
+            previewBars=null;completedSite=null;taskSite=null;nextPreview=0;PreviewStatus=0;
+            if(previewTask==null)return;
+            previewCancellation.Cancel();
+            var old=previewCancellation;
+            previewTask.ContinueWith(t=>{_ = t.Exception;old.Dispose();},TaskScheduler.Default);
+            previewTask=null;previewCancellation=null;
         }
         // Exact comparisons of value snapshots (order independent) before invalidation.
         private static bool EquivalentLanes(CaptureData a,CaptureData b)
@@ -450,8 +629,8 @@ namespace AdvancedSchoolTab
         }
         internal void Stop()
         {
-            CancelTask();capture?.Dispose();capture=null;
-            network=null;snapshot=null;request=null;Result=null;nextCapture=0;
+            CancelTask();CancelPreview();capture?.Dispose();capture=null;
+            network=null;snapshot=null;request=null;currentDemand=null;Result=null;nextCapture=0;
         }
         public void Dispose()=>Stop();
     }

@@ -38,24 +38,71 @@ test("protected vanilla panels and crowded school markers",()=>{
   const visible=p.layoutLabels([l("A",.5,.5),l("B",.5,.5,true),l("C",.8,.4)],2048,864,1,true,false);
   assert.deepEqual(visible.map(x=>x.label.id),["cluster:A|B","C"]);
   const crowded=p.layoutLabels([l("A",.5,.5),l("B",.56,.5)],2048,864,1,true,false);
-  assert.equal(crowded.length,1);assert.equal(crowded[0].label.count,2);assert.equal(crowded[0].compact,false);
+  assert.equal(crowded.length,2);assert.ok(crowded.every(x=>!x.compact&&!x.label.count));
+  assert.ok(crowded.some(x=>x.label.x!==x.anchorX||x.label.y!==x.anchorY));
   assert.equal(p.layoutLabels([l("scaled-panel",.30,.4)],2048,864,1,true,false,700).length,0);
 });
 
 test("same-school-tier totals and zoom-dependent split",()=>{
   const a={id:"a",tier:2,x:.5,y:.5,students:277,capacity:1000,ratio:.277,selected:false};
   const b={...a,id:"b",x:.56,students:660,capacity:1600,ratio:.4125};
-  const merged=p.layoutLabels([a,b],2048,864,1,true,false);
+  const merged=p.layoutLabels([a,{...b,x:.54}],2048,864,1,true,false);
   assert.equal(merged.length,1);assert.equal(merged[0].label.students,937);
   assert.equal(merged[0].label.capacity,2600);assert.equal(p.percent(merged[0].label.ratio),36);
   assert.equal(merged[0].label.count,2);
   const split=p.layoutLabels([a,{...b,x:.7}],2048,864,1,true,false);
   assert.equal(split.length,2);assert.ok(split.every(x=>!x.compact&&!x.label.count));
   assert.ok(p.layoutLabels([a,{...b,tier:1}],2048,864,1,true,false).every(x=>!x.label.count));
-  const unknown=p.layoutLabels([a,{...b,capacity:null}],2048,864,1,true,false)[0].label;
+  const unknown=p.layoutLabels([a,{...b,x:.54,capacity:null}],2048,864,1,true,false)[0].label;
   assert.equal(unknown.capacity,null);assert.equal(unknown.ratio,null);
-  // Actual scaled cards also cluster at the same visible overlap.
+  // Scaled cards may legitimately cluster at the same screen distance.
   assert.equal(p.layoutLabels([a,b],2048,864,1.25,true,false).length,1);
+});
+const overlap=(a,b)=>a.left<b.right&&b.left<a.right&&a.top<b.bottom&&b.top<a.bottom;
+function noOverlap(placed){
+  for(let i=0;i<placed.length;i++)for(let j=i+1;j<placed.length;j++)
+    assert.equal(overlap(placed[i].rect,placed[j].rect),false);
+}
+test("crowded mixed-tier neighbourhood retains each tier and every grouped school",()=>{
+  const label=(id,x,y,tier)=>({id,tier,x,y,students:100,capacity:120,ratio:.833,selected:false});
+  const schools=[...Array.from({length:7},(_,i)=>label("High"+i,.56+(i-3)*.018,.49+((i%3)-1)*.025,2)),
+    label("Elementary",.56,.49,1),label("University",.56,.49,4)];
+  for(const rem of [1,1.25]){
+    const placed=p.layoutLabels(schools,2048,864,rem,true,false);
+    assert.deepEqual([...new Set(placed.map(x=>x.label.tier))].sort(),[1,2,4]);
+    assert.equal(placed.reduce((n,x)=>n+(x.label.count||1),0),9);
+    assert.equal(placed.reduce((n,x)=>n+x.label.students,0),900);
+    assert.equal(placed.reduce((n,x)=>n+x.label.capacity,0),1080);
+    for(const card of placed){
+      const displacement=Math.hypot((card.label.x-card.anchorX)*2048,(card.label.y-card.anchorY)*864);
+      assert.ok(displacement<=(card.compact?64:108)*rem+1e-6);
+    }
+    noOverlap(placed);
+    assert.deepEqual(p.layoutLabels(schools.slice().reverse(),2048,864,rem,true,false),placed);
+  }
+});
+test("same-location four tiers remain visible, including count-bearing compact groups",()=>{
+  const l=(id,tier)=>({id,tier,x:.5,y:.5,students:100,capacity:120,ratio:.833,selected:false});
+  const schools=[...Array.from({length:7},(_,i)=>l("h"+i,2)),l("e",1),l("u",4),l("c",3)];
+  const placed=p.layoutLabels(schools,2048,864,1,true,false);
+  assert.deepEqual(placed.map(x=>x.label.tier).sort(),[1,2,3,4]);
+  const high=placed.find(x=>x.label.tier===2).label;
+  assert.equal(high.count,7);assert.equal(high.students,700);assert.equal(high.capacity,840);
+  noOverlap(placed);
+});
+test("same-tier proximity is not transitive across a long string of schools",()=>{
+  const labels=Array.from({length:4},(_,i)=>({id:"s"+i,tier:1,x:.5+.04*i,y:.5,students:10,capacity:20,ratio:.5,selected:false}));
+  const placed=p.layoutLabels(labels,2048,864,1,true,false);
+  assert.equal(placed.reduce((n,x)=>n+(x.label.count||1),0),4);
+  assert.ok(placed.every(x=>(x.label.count||1)<=2));
+  noOverlap(placed);
+});
+test("mixed school pins near education UI never invade the protected panel",()=>{
+  const l=tier=>({id:"s"+tier,tier,x:.36,y:.20,students:100,capacity:120,ratio:.833,selected:false});
+  const placed=p.layoutLabels([1,2,3,4].map(l),2048,864,1,true,false,700);
+  assert.deepEqual(placed.map(x=>x.label.tier).sort(),[1,2,3,4]);
+  assert.ok(placed.every(x=>x.rect.left>=708&&x.rect.top>=52));
+  noOverlap(placed);
 });
 test("distance bars respect UI and cards; dense view retains least served",()=>{
   const label={id:"school",tier:2,x:.65,y:.5,students:10,capacity:20,ratio:.5,selected:false};

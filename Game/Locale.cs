@@ -19,10 +19,17 @@ namespace AdvancedSchoolTab
             { "HighSchoolGroup", new[] {"High schools: {0}", "고등학교 {0}개"} },
             { "CollegeGroup", new[] {"Colleges: {0}", "전문대학 {0}개"} },
             { "UniversityGroup", new[] {"Universities: {0}", "대학교 {0}개"} },
-            { "CoverageScale", new[] {"Full ≤250 m · empty ≥4 km", "250m 이내 가득 참 · 4km 이상 비어 있음"} },
-            { "OnlyElementary", new[] {"Show elementary schools", "초등학교만 표시"} },
-            { "OnlyHigh", new[] {"Show high schools", "고등학교만 표시"} },
-            { "OnlyHigher", new[] {"Show colleges and universities", "대학교만 표시"} },
+            { "PreviewGain", new[] {"Green: predicted improvement", "초록: 배치 예상 개선분"} },
+            { "PreviewCalculating", new[] {"Calculating placement preview…", "배치 예상 효과 계산 중…"} },
+            { "PreviewRoad", new[] {"Connect preview to a road to estimate", "미리보기 학교를 도로에 연결하면 예상 효과 표시"} },
+            { "PreviewUnavailable", new[] {"Preview road connection unavailable", "미리보기 도로 연결 미확인"} },
+            { "CapacityShortage", new[] {"Red frame: estimated seat shortage", "빨간 테두리: 예상 정원 부족"} },
+            { "CapacityPending", new[] {"Student/capacity estimate not yet available", "학생·정원 분석 미확인"} },
+            { "DemandMissing", new[] {"Student residences unknown", "재학생 거주지 미확인"} },
+            { "CoverageScale", new[] {"Full ≤{0} m · empty ≥{1} m", "{0}m 이내 가득 참 · {1}m 이상 비어 있음"} },
+            { "OnlyElementary", new[] {"Show elementary schools", "초등학교 표시"} },
+            { "OnlyHigh", new[] {"Show high schools", "고등학교 표시"} },
+            { "OnlyHigher", new[] {"Show colleges and universities", "대학교 표시"} },
             { "FilterTitle", new[] {"School display", "학교 표시"} },
             { "Students", new[] {"Enrolled / capacity", "재학생 / 최대 인원"} },
             { "Coverage", new[] {"Road distance to eligible schools", "기준 미만 학교까지 자동차도로 거리"} },
@@ -39,6 +46,10 @@ namespace AdvancedSchoolTab
             { "NearFar", new[] {"Near → far", "가까움 → 멂"} },
             { "Density", new[] {"Few → many students", "재학생 적음 → 많음"} },
             { "Group", new[] {"Coverage", "학교 접근성"} },
+            { "ElementaryDistance", new[] {"Elementary school commute limit (m)", "초등학교 통학 거리 한계 (m)"} },
+            { "HighDistance", new[] {"High school commute limit (m)", "고등학교 통학 거리 한계 (m)"} },
+            { "HigherDistance", new[] {"College / university commute limit (m)", "대학교·전문대학 통학 거리 한계 (m)"} },
+            { "DistanceDesc", new[] {"The accessibility bar reaches zero at this road distance. Students at or beyond it are outside the estimated commute range. Does not modify actual game enrollment.", "자동차도로 거리 기준입니다. 설정 거리 이상에서 접근성은 0%, 통학 예측 범위 밖으로 처리합니다. 게임의 실제 학생 배정에는 영향이 없습니다."} },
             { "Option", new[] {"School exclusion threshold (%)", "접근성 계산 시 학교 제외 기준 (%)"} },
             { "OptionDesc", new[] {"Exclude elementary and high schools at or above this percentage of upgraded capacity. Does not change enrollment or label colors.", "업그레이드 합산 정원 대비 설정값 이상인 초·고등학교를 접근성 계산에서 제외합니다. 실제 정원과 라벨 색상은 바뀌지 않습니다."} }
         };
@@ -82,6 +93,15 @@ namespace AdvancedSchoolTab
                 string property = page + "." + nameof(Setting) + "." + nameof(Setting.CoverageExclusionPercent);
                 entries["Options.OPTION[" + property + "]"] = Text("Option", ko);
                 entries["Options.OPTION_DESCRIPTION[" + property + "]"] = Text("OptionDesc", ko);
+                foreach(var item in new[] {
+                    (nameof(Setting.ElementaryDistanceMeters),"ElementaryDistance"),
+                    (nameof(Setting.HighSchoolDistanceMeters),"HighDistance"),
+                    (nameof(Setting.HigherDistanceMeters),"HigherDistance")})
+                {
+                    string key=page+"."+nameof(Setting)+"."+item.Item1;
+                    entries["Options.OPTION["+key+"]"]=Text(item.Item2,ko);
+                    entries["Options.OPTION_DESCRIPTION["+key+"]"]=Text("DistanceDesc",ko);
+                }
                 manager.AddSource(locale, new MemorySource(entries));
             }
         }

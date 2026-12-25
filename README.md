@@ -6,7 +6,7 @@
 
 Cities: Skylines II · v0.1.0 · Windows · No required mods
 
-[English](#english) · [한국어](#한국어)
+[Paradox Mods (ID 174023)](https://mods.paradoxplaza.com/mods/174023/Windows) · [English](#english) · [한국어](#한국어)
 
 ## English
 

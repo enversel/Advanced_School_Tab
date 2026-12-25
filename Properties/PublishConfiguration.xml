@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Publish>
-  <!-- Leave ModId empty ONLY for the first publication. Record the assigned ID before publishing any update. -->
-  <ModId Value="" />
+  <!-- First upload succeeded on 2026-12-25. Use this existing ModId for NewVersion uploads. -->
+  <ModId Value="174023" />
   <DisplayName Value="Advanced School Tab" />
   <ShortDescription Value="See school capacity, student residences and predicted school accessibility before building. No extra toolbar button." />
   <LongDescription><![CDATA[

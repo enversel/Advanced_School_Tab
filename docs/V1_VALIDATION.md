@@ -87,3 +87,8 @@
 ## 최종 배포 승인 및 영어 실게임 테스트 (2026-12-25, a019680)
 
 사용자 스크린샷으로 영어 교육 필터, 학교 그룹·정원 라벨, 현재 파란 막대, 초록 배치 예상분 및 빨간 부족 테두리를 확인했다. 긴 영어 이름은 말줄임 표시되며 사용자가 현재 표시를 수용하고 공개 배포 준비를 결정했다. 첨부 AST 로그(195줄)에서 로드, 신규 학교 자동 명명(Larkspur Street Elementary School, Middle Lane High School, Ashridge Street High School No. 2), 0/18→1/19 및 5/21→6/22 후보 갱신을 확인했다. 오류·경고 기록 없음. 기타 8개 언어의 실게임 렌더링과 버튼 재설정 후 재시작 저장은 별도로 확인된 것으로 단정하지 않는다. 첫 게시 XML과 썸네일 및 절차를 준비하였으며 PDX에 아직 게시하지 않았다.
+
+
+## 최초 PDX 업로드 (2026-12-25 12:59 KST)
+
+사용자의 ModPublisher 결과: `Mod published with Id=174023`, `Mod publishing process finished successfully`. [Paradox Mods ID 174023](https://mods.paradoxplaza.com/mods/174023/Windows) 등록은 성공했다. 업로드 직후 비로그인 공개 페이지에는 아직 “This mod isn't available”이 표시되어 공개 전환/전파 여부는 확인 필요하며, 구독본 실게임 검증은 별도이다. XML에 발급 ID를 저장했다.

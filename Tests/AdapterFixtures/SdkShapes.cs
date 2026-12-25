@@ -83,6 +83,8 @@ namespace Game.Buildings{
 }
 namespace Game.Prefabs{
     public struct PrefabRef{public Unity.Entities.Entity m_Prefab;}
+    public struct BoundsData{public Unity.Mathematics.float3 max;}
+    public struct ObjectGeometryData{public BoundsData m_Bounds;}
     public struct BuildingData{public Unity.Mathematics.int2 m_LotSize;}
 }
 namespace Game.Objects{public struct Transform{public Unity.Mathematics.float3 m_Position;}}
@@ -92,7 +94,7 @@ namespace AdvancedSchoolTab
         internal Unity.Entities.Entity Entity,Road;internal Core.SchoolTier Tier;internal float RoadPosition;internal int? Students,Capacity;
     }
     internal sealed class HomeRow{
-        internal Unity.Entities.Entity Entity,Road;internal float RoadPosition,Radius;internal Unity.Mathematics.float3 Position;
+        internal Unity.Entities.Entity Entity,Road;internal float RoadPosition,MarkerHeight;internal Unity.Mathematics.float3 Position;
     }
     internal static class Mod{
         internal static readonly FixtureLog Log=new();

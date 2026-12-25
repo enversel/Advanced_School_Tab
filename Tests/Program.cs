@@ -45,8 +45,11 @@ static class Program
         Check(SchoolPolicy.NextName("메리데일 거리",E,true,new HashSet<string>(),2)=="메리데일 제2초등학교","existing manually named school counts");
         Check(SchoolPolicy.Name("Meridale Street",E,1,false)=="Meridale Street Elementary School","English");
         Check(SchoolPolicy.Name("",E,1,true)==null,"no road");
-        Check(SchoolPolicy.DistanceAlpha(100)<SchoolPolicy.DistanceAlpha(1000),"distance scale");
-        Check(SchoolPolicy.DistanceAlpha(double.PositiveInfinity)>SchoolPolicy.DistanceAlpha(5000),"unreachable");
+        Check(SchoolPolicy.CoverageFill(100)>SchoolPolicy.CoverageFill(1000),"distance scale");
+        Check(SchoolPolicy.CoverageFill(250)==1&&SchoolPolicy.CoverageFill(0)==1,"near full");
+        Check(SchoolPolicy.CoverageFill(4000)==0&&SchoolPolicy.CoverageFill(5000)==0,"far empty");
+        Check(SchoolPolicy.CoverageFill(double.PositiveInfinity)==0,"unreachable empty");
+        Check(SchoolPolicy.CoverageFill(2125)==.5f,"linear halfway");
         Check(SchoolPolicy.ResidenceAlpha(0)==0 && SchoolPolicy.ResidenceAlpha(8)>SchoolPolicy.ResidenceAlpha(1),"residence density");
 
         // one-way loop: 0 -> 1 -> 2 -> 0, and isolated 3 -> 4

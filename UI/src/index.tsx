@@ -1,8 +1,8 @@
-import React,{useEffect} from "react";
+import React,{useEffect,useRef,useState} from "react";
 import {ModRegistrar,ModuleRegistry} from "cs2/modding";
 import {bindValue,trigger,useValue} from "cs2/api";
 import {useLocalization} from "cs2/l10n";
-import {badgeWidth,badgeHeight,compactSize,filterBits,Hud,Label,labelText,parse,percent,layoutLabels} from "./policy";
+import {badgeWidth,badgeHeight,compactSize,barWidth,barHeight,filterBits,Hud,Label,CoverageBar,labelText,parse,percent,layoutLabels,layoutBars} from "./policy";
 import {schoolIcons,rings,unknownRing} from "./school-art";
 import "./styles.css";
 
@@ -10,6 +10,7 @@ const group="AdvancedSchoolTab";
 const education=bindValue(group,"EducationActive",false);
 const filters=bindValue(group,"FilterMask",7);
 const schoolLabels=bindValue(group,"Labels","[]");
+const coverageBars=bindValue(group,"CoverageBars","[]");
 const hud=bindValue(group,"Hud","{}");
 let panelFound=false;
 let filterElement:HTMLDivElement|null=null;
@@ -20,6 +21,7 @@ function useText() {
 }
 const types=["","Elementary","HighSchool","College","University"];
 const enTypes=["","Elementary School","High School","College","University"];
+const groupNames=["","Elementary schools: {0}","High schools: {0}","Colleges: {0}","Universities: {0}"];
 
 // These layout constraints intentionally live in JS as well as CSS. A missing
 // stylesheet must never put dozens of badges into the vanilla Game flex layout.
@@ -59,22 +61,40 @@ function nativePanelRight(width:number):number {
 }
 function Labels(){
   const value=useValue(schoolLabels);
+  const barValue=useValue(coverageBars);
   const state=parse<Hud>(useValue(hud),{});
   const t=useText();
+  const ruler=useRef<HTMLDivElement|null>(null);
+  const [,reflow]=useState(0);
+  useEffect(()=>{reflow(n=>n+1);},[]);
   const parsed=parse<Label[]>(value,[]);
-  if(!Array.isArray(parsed)||!parsed.length)return null;
+  const rawBars=state.mode===3?parse<CoverageBar[]>(barValue,[]):[];
   let width=1920,height=1080,rem=1;
   try{
     width=window.innerWidth||width;height=window.innerHeight||height;
-    const v=parseFloat(getComputedStyle(document.documentElement).fontSize);
-    if(Number.isFinite(v)&&v>0&&v<3)rem=v;
+    // Cohtml rem units can differ from browser root font-size. Measure a real
+    // 100rem ruler inside our layer; use the same coordinate system as cards.
+    const rect=ruler.current?.getBoundingClientRect();
+    const layer=ruler.current?.parentElement?.getBoundingClientRect();
+    if(layer&&layer.width>0&&layer.height>0){width=layer.width;height=layer.height;}
+    if(rect&&rect.width>0)rem=rect.width/100;
+    else {
+      const v=parseFloat(getComputedStyle(document.documentElement).fontSize);
+      if(Number.isFinite(v)&&v>0&&v<4)rem=v;
+    }
   }catch{}
-  const placed=layoutLabels(parsed,width,height,rem,!!state.education,state.mode===3,nativePanelRight(width));
+  const panelRight=nativePanelRight(width);
+  const placed=layoutLabels(Array.isArray(parsed)?parsed:[],width,height,rem,!!state.education,state.mode===3,panelRight);
+  const bars=layoutBars(Array.isArray(rawBars)?rawBars:[],placed,width,height,rem,!!state.education,panelRight);
   return <div className="ast-worldLabels" aria-hidden="true" style={worldLayer}>
+    <div ref={ruler} style={{position:"absolute",width:"100rem",height:"1rem",visibility:"hidden",pointerEvents:"none"}}/>
+    {bars.map(([id,x,y,fill])=><div key={id} className="ast-coverageBar" style={{position:"absolute",left:(100*x)+"%",top:(100*y)+"%",width:barWidth+"rem",height:barHeight+"rem",transform:"translate(-50%,-100%)",backgroundColor:"#152b40",border:"1rem solid #9bd8ff",boxSizing:"border-box",pointerEvents:"none"}}>
+      <div style={{height:"100%",width:(100*fill)+"%",backgroundColor:"#299cff"}}/>
+    </div>)}
     {placed.map(({label:l,compact})=>{
       const pct=percent(l.ratio);
       const art=schoolIcons[l.tier===1?0:l.tier===2?1:2];
-      const name=l.name?.trim()||t(types[l.tier],enTypes[l.tier]);
+      const name=(l.count||1)>1?t(types[l.tier]+"Group",groupNames[l.tier]).replace("{0}",String(l.count)):l.name?.trim()||t(types[l.tier],enTypes[l.tier]);
       const position={left:(100*l.x)+"%",top:(100*l.y)+"%"};
       if(compact)return <div key={l.id} className="ast-compactBadge" style={{...position,position:"absolute",width:compactSize+"rem",height:compactSize+"rem",transform:"translate(-50%,-100%)"}}><img src={art} className="ast-schoolIcon" alt=""/></div>;
       return <div key={l.id} className={"ast-schoolBadge"+(l.selected?" ast-selected":"")}
@@ -114,8 +134,8 @@ function Legend(){
       {(state.tier===1||state.tier===2)&&<span>{t("Threshold","Exclude at or above")} {state.threshold||100}%</span>}
       {!!state.state&&<span className="ast-warning">{t(statuses[state.state],messages[state.state])}</span>}
       {!!state.missing&&<span>{t("MissingData","Some school or road access data is unavailable")} ({state.missing})</span>}
-      <div className="ast-distanceGradient"/>
-      <span>{t("NearFar","Near → far")} · 0–4+ km</span>
+      <div className="ast-coverageLegend"><i style={{width:"100%"}}/><i style={{width:"55%"}}/><i style={{width:"8%"}}/></div>
+      <span>{t("CoverageScale","Full ≤250 m · empty ≥4 km")}</span>
       {!!state.unreachable&&<span><i className="ast-unreachable"/> {t("Unreachable","Unreachable road access")} ({state.unreachable})</span>}
     </>}
     {isSelected&&<>

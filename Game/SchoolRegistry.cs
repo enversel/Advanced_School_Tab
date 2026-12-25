@@ -35,7 +35,7 @@ namespace AdvancedSchoolTab
         internal Entity Entity, Road;
         internal float RoadPosition;
         internal float3 Position;
-        internal float Radius;
+        internal float MarkerHeight;
     }
     internal sealed class SchoolRegistry
     {

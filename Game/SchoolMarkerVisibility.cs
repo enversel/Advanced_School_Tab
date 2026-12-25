@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Game.Prefabs;
+using Game.Notifications;
 using Game.Rendering;
 using Unity.Collections;
 using Unity.Entities;
@@ -15,11 +16,22 @@ namespace AdvancedSchoolTab
         private readonly EntityManager em;
         private readonly EntityQuery query;
         private readonly NotificationIconRenderSystem renderer;
+        private readonly IconClusterSystem clusters;
         private readonly PrefabSystem prefabs;
         private readonly HashSet<Entity> changed = new HashSet<Entity>();
         private bool active, failed;
-        internal SchoolMarkerVisibility(EntityManager em, EntityQuery query, NotificationIconRenderSystem renderer, PrefabSystem prefabs)
-        { this.em=em; this.query=query; this.renderer=renderer; this.prefabs=prefabs; }
+        internal SchoolMarkerVisibility(EntityManager em, EntityQuery query, NotificationIconRenderSystem renderer, IconClusterSystem clusters, PrefabSystem prefabs)
+        { this.em=em; this.query=query; this.renderer=renderer; this.clusters=clusters; this.prefabs=prefabs; }
+
+        // The enabled flag alone did not change already clustered school icons in
+        // the third in-game test. Rebuild clusters as well as icon display data,
+        // the same two refresh APIs used by NotificationsToggler and the debug panel.
+        private void RefreshIcons()
+        {
+            clusters.RecalculateClusters();
+            renderer.DisplayDataUpdated();
+            Mod.Log.Info("AST notification icon clusters and display data refreshed.");
+        }
 
         internal void SetActive(bool want)
         {
@@ -32,7 +44,7 @@ namespace AdvancedSchoolTab
                     foreach(var entity in changed)
                         if(em.Exists(entity)&&em.HasComponent<NotificationIconDisplayData>(entity))
                             em.SetComponentEnabled<NotificationIconDisplayData>(entity,true);
-                    renderer.DisplayDataUpdated();
+                    RefreshIcons();
                     Mod.Log.Info("AST restored vanilla school map markers: "+changed.Count);
                 }
                 catch(Exception error){Mod.Log.Error(error);}
@@ -54,7 +66,7 @@ namespace AdvancedSchoolTab
                         if(em.HasComponent<PrefabData>(entity)&&prefabs.TryGetPrefab(em.GetComponentData<PrefabData>(entity),out PrefabBase prefab))
                             Mod.Log.Info("AST suppressed vanilla school map marker: "+prefab.name);
                     }
-                if(changed.Count>0)renderer.DisplayDataUpdated();
+                if(changed.Count>0)RefreshIcons();
                 else Mod.Log.Warn("AST no enabled school location marker prefab matched; vanilla markers retained.");
             }
             catch(Exception error)

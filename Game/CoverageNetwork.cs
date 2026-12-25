@@ -35,6 +35,19 @@ namespace AdvancedSchoolTab
         { Position=position; Radius=radius; Alpha=alpha; Unreachable=unreachable; }
     }
 
+    internal readonly struct CoverageBar
+    {
+        internal readonly Entity Entity;
+        internal readonly float3 Position;
+        internal readonly float Fill;
+        internal readonly bool Unreachable;
+        internal CoverageBar(HomeRow home, float fill, bool unreachable=false)
+        {
+            Entity=home.Entity;Position=home.Position+new float3(0,home.MarkerHeight,0);
+            Fill=fill;Unreachable=unreachable;
+        }
+    }
+
     internal sealed class RawLane
     {
         internal Entity Id, Road; // Road = actual owning edge, never a nearby spatial edge.
@@ -122,18 +135,15 @@ namespace AdvancedSchoolTab
             if (!Live(e) || !em.HasComponent<Building>(e) || !em.HasComponent<Transform>(e) ||
                 em.HasComponent<Owner>(e)) return;
             var b=em.GetComponentData<Building>(e);
-            float radius=7;
+            float height=9;
             if (em.HasComponent<PrefabRef>(e))
             {
                 var prefab=em.GetComponentData<PrefabRef>(e).m_Prefab;
-                if (Live(prefab) && em.HasComponent<BuildingData>(prefab))
-                {
-                    var lot=em.GetComponentData<BuildingData>(prefab).m_LotSize;
-                    radius=math.clamp(math.max(lot.x,lot.y)*4f,5f,32f);
-                }
+                if (Live(prefab) && em.HasComponent<ObjectGeometryData>(prefab))
+                    height=math.clamp(em.GetComponentData<ObjectGeometryData>(prefab).m_Bounds.max.y+3f,6f,500f);
             }
             Data.Homes.Add(new HomeRow {Entity=e,Road=b.m_RoadEdge,RoadPosition=b.m_CurvePosition,
-                Position=em.GetComponentData<Transform>(e).m_Position,Radius=radius});
+                Position=em.GetComponentData<Transform>(e).m_Position,MarkerHeight=height});
         }
         public void Dispose()
         {
@@ -293,15 +303,15 @@ namespace AdvancedSchoolTab
                     if(a.Count==0){answer.MissingHomeAccess++;continue;}
                     double d=distance.From(a);bool noPath=double.IsPositiveInfinity(d);
                     if(noPath)answer.Unreachable++;
-                    answer.Shades.Add(new Shade(home.Position,home.Radius,SchoolPolicy.DistanceAlpha(d),noPath));
+                    answer.Bars.Add(new CoverageBar(home,SchoolPolicy.CoverageFill(d),noPath));
                 }
                 return answer;
             }
             // When there genuinely are no matching/eligible schools, show all
-            // homes dark. Do not present missing/unsupported data as a computed distance.
+            // homes empty. Do not present missing/unsupported data as a computed distance.
             if(answer.State==CoverageState.NoSchools||answer.State==CoverageState.AllExcluded)
                 foreach(var home in snapshot.Homes)
-                {token.ThrowIfCancellationRequested();answer.Shades.Add(new Shade(home.Position,home.Radius,.92f));}
+                {token.ThrowIfCancellationRequested();answer.Bars.Add(new CoverageBar(home,0f));}
             return answer;
         }
     }
@@ -342,7 +352,7 @@ namespace AdvancedSchoolTab
     {
         internal CoverageState State;
         internal int TotalSchools,EligibleSchools,UnknownSchools,MissingSchoolAccess,MissingHomeAccess,Unreachable;
-        internal readonly List<Shade> Shades=new List<Shade>();
+        internal readonly List<CoverageBar> Bars=new List<CoverageBar>();
     }
 
     // Poll network topology in bounded snapshots only during placement, not on each cursor move.
@@ -388,7 +398,7 @@ namespace AdvancedSchoolTab
                 {
                     var outcome=task.GetAwaiter().GetResult();
                     network=outcome.network;Result=outcome.result;
-                    Mod.Log.Info($"AST coverage: {Result.State}, {Result.EligibleSchools}/{Result.TotalSchools} eligible, {network.ArcCount} arcs/{network.RoadCount} road owners, {Result.Shades.Count} homes, {Result.Unreachable} no route, {Result.MissingHomeAccess} unknown home access, {Result.MissingSchoolAccess} unknown school access.");
+                    Mod.Log.Info($"AST coverage: {Result.State}, {Result.EligibleSchools}/{Result.TotalSchools} eligible, {network.ArcCount} arcs/{network.RoadCount} road owners, {Result.Bars.Count} homes, {Result.Unreachable} no route, {Result.MissingHomeAccess} unknown home access, {Result.MissingSchoolAccess} unknown school access.");
                 }
                 catch(OperationCanceledException){}
                 catch(Exception e){Mod.Log.Error(e);Result=new CoverageResult{State=CoverageState.Unsupported};}
@@ -425,7 +435,7 @@ namespace AdvancedSchoolTab
             for(int i=0;i<a.Homes.Count;i++)
             {
                 var x=a.Homes[i];var y=b.Homes[i];
-                if(x.Entity!=y.Entity||x.Road!=y.Road||x.RoadPosition!=y.RoadPosition||x.Radius!=y.Radius||!x.Position.Equals(y.Position))return false;
+                if(x.Entity!=y.Entity||x.Road!=y.Road||x.RoadPosition!=y.RoadPosition||x.MarkerHeight!=y.MarkerHeight||!x.Position.Equals(y.Position))return false;
             }
             return true;
         }

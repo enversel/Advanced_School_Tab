@@ -8,6 +8,7 @@ using Game;
 using Game.Buildings;
 using Game.Common;
 using Game.Net;
+using Game.Notifications;
 using Game.Prefabs;
 using Game.Rendering;
 using Game.Tools;
@@ -73,18 +74,17 @@ namespace AdvancedSchoolTab
         private SchoolTier placement;
         private Entity selected;
         private bool ready,panelConnected,loggedInfo;
-        private double nextSchoolRefresh,nextResidences,nextLabel;
+        private double nextSchoolRefresh,nextResidences,nextLabel,nextBars;
         private string lastContext="";
         private string lastFault="";
         private int missingHomes,totalStudents;
         private List<Shade> residenceShades=new List<Shade>();
-        private ValueBinding<string> labelsBinding,hudBinding;
+        private ValueBinding<string> labelsBinding,hudBinding,barsBinding;
         private ValueBinding<int> filterBinding;
         private ValueBinding<bool> educationBinding;
-        private string lastLabels="",lastHud="";
-        internal IReadOnlyList<Shade> Shades => mode==AstMode.Selected?residenceShades:
-            mode==AstMode.Placement&&coverage?.Result!=null?coverage.Result.Shades:Array.Empty<Shade>();
-        internal bool IsResidence=>mode==AstMode.Selected;
+        private string lastLabels="",lastHud="",lastBars="";
+        private int lastBarCount=-1;
+        internal IReadOnlyList<Shade> Shades => mode==AstMode.Selected?residenceShades:Array.Empty<Shade>();
 
         [Preserve] protected override void OnCreate()
         {
@@ -108,9 +108,10 @@ namespace AdvancedSchoolTab
             infoQuery=GetEntityQuery(ComponentType.ReadOnly<InfoviewData>(),ComponentType.ReadOnly<PrefabData>());
             registry=new SchoolRegistry(EntityManager,names,schoolQuery);
             coverage=new CoverageController(EntityManager,edgeQuery,nodeQuery,homeQuery);
-            markers=new SchoolMarkerVisibility(EntityManager, GetEntityQuery(ComponentType.ReadOnly<BuildingMarkerData>(), ComponentType.ReadOnly<NotificationIconData>()), World.GetOrCreateSystemManaged<NotificationIconRenderSystem>(), prefabs);
+            markers=new SchoolMarkerVisibility(EntityManager, GetEntityQuery(ComponentType.ReadOnly<BuildingMarkerData>(), ComponentType.ReadOnly<NotificationIconData>()), World.GetOrCreateSystemManaged<NotificationIconRenderSystem>(), World.GetOrCreateSystemManaged<IconClusterSystem>(), prefabs);
             Mod.RestoreSchoolMarkers=()=>markers?.SetActive(false);
             AddBinding(labelsBinding=new ValueBinding<string>(Group,"Labels","[]"));
+            AddBinding(barsBinding=new ValueBinding<string>(Group,"CoverageBars","[]"));
             AddBinding(hudBinding=new ValueBinding<string>(Group,"Hud","{}"));
             AddBinding(filterBinding=new ValueBinding<int>(Group,"FilterMask",(int)SchoolFilter.All));
             AddBinding(educationBinding=new ValueBinding<bool>(Group,"EducationActive",false));
@@ -136,7 +137,8 @@ namespace AdvancedSchoolTab
             panelConnected=false;
             education=null;loggedInfo=false;
             selected=Entity.Null;placement=SchoolTier.None;mode=AstMode.Off;
-            nextSchoolRefresh=nextResidences=nextLabel=0;
+            nextSchoolRefresh=nextResidences=nextLabel=nextBars=0;
+            lastBarCount=-1;
             residenceShades.Clear();missingHomes=totalStudents=0;
             lastContext="";lastFault="";
             filters=SchoolFilter.All;
@@ -203,7 +205,8 @@ namespace AdvancedSchoolTab
                 {
                     if(mode==AstMode.Placement&&next!=AstMode.Placement)coverage.Stop();
                     residenceShades.Clear();missingHomes=totalStudents=0;
-                    nextResidences=nextLabel=0;
+                    nextResidences=nextLabel=nextBars=0;
+                    lastBarCount=-1;UpdateBars("[]");
                 }
                 mode=next;placement=currentTier;selected=selectedEntity;
                 markers?.SetActive(mode!=AstMode.Off&&panelConnected);
@@ -232,7 +235,12 @@ namespace AdvancedSchoolTab
 
                 int threshold=Mod.Settings?.CoverageExclusionPercent??SchoolPolicy.DefaultThreshold;
                 if(mode==AstMode.Placement)
+                {
                     coverage.Tick(now,CoverageRequest.Make(registry.Schools.Values,placement,threshold));
+                    if(coverage.Result==null){UpdateBars("[]");lastBarCount=-1;}
+                    else if(now>=nextBars){PublishBars();nextBars=now+.06;}
+                }
+                else UpdateBars("[]");
 
                 if(now>=nextLabel)
                 {
@@ -282,13 +290,34 @@ namespace AdvancedSchoolTab
             // UI performs accurate label-rectangle overlap and native panel exclusion.
             UpdateLabels(JsonConvert.SerializeObject(rows));
         }
+        private void PublishBars()
+        {
+            var camera=CameraProjection.Camera;
+            var result=coverage.Result;
+            if(camera==null||result==null){UpdateBars("[]");return;}
+            var matrix=CameraProjection.Matrix(camera);
+            // Compact tuples limit binding size on large city views. Positions
+            // use the same projection as the game-tested school label layer.
+            var rows=new List<object[]>();
+            foreach(var bar in result.Bars)
+            {
+                if(!CameraProjection.TryProject(matrix,bar.Position,out float x,out float y))continue;
+                rows.Add(new object[]{bar.Entity.Index+":"+bar.Entity.Version,
+                    Math.Round(x,5),Math.Round(y,5),Math.Round(bar.Fill,3)});
+            }
+            if(lastBarCount<0||(lastBarCount==0&&rows.Count>0))
+            {Mod.Log.Info($"AST coverage bars: {rows.Count}/{result.Bars.Count} visible residences; tier={placement}.");lastBarCount=rows.Count;}
+            UpdateBars(JsonConvert.SerializeObject(rows));
+        }
+        private void UpdateBars(string value)
+        {if(value!=lastBars){lastBars=value;barsBinding?.Update(value);}}
         private void UpdateLabels(string value)
         {if(value!=lastLabels){lastLabels=value;labelsBinding?.Update(value);}}
         private void UpdateHud(string value)
         {if(value!=lastHud){lastHud=value;hudBinding?.Update(value);}}
         private void PublishOff()
         {
-            UpdateLabels("[]");UpdateHud("{}");
+            UpdateLabels("[]");UpdateBars("[]");UpdateHud("{}");
             if(educationBinding!=null&&educationBinding.value)educationBinding.Update(false);
         }
         [Preserve] protected override void OnDestroy()

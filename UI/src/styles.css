@@ -45,4 +45,8 @@
 .ast-distanceGradient,.ast-densityGradient {width:160rem;height:7rem;margin:5rem 0;border:1rem solid #c9dce4;}
 .ast-distanceGradient{background:linear-gradient(90deg,#b0b8ba,#000);}
 .ast-densityGradient{background:linear-gradient(90deg,#153a47,#27c9f0);}
-.ast-unreachable{display:inline-block;width:8rem;height:8rem;background:#211529;border:1rem solid #aaa;}
+.ast-unreachable{display:inline-block;width:8rem;height:8rem;background:#152b40;border:1rem solid #9bd8ff;}
+
+.ast-coverageBar{border-radius:2rem;overflow:hidden;box-shadow:0 1rem 3rem rgba(0,0,0,.95);}
+.ast-coverageLegend{width:160rem;display:flex;flex-direction:column;background:#152b40;border:1rem solid #9bd8ff;padding:2rem;margin:5rem 0;}
+.ast-coverageLegend i{display:block;height:5rem;background:#299cff;margin:1rem 0;}

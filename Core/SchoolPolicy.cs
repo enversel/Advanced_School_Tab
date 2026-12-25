@@ -82,17 +82,12 @@ namespace AdvancedSchoolTab.Core
             }
             return null;
         }
-        // Fixed distance scale: lower alpha near an eligible school, dark for poor access.
-        public static float DistanceAlpha(double metres)
+        // Fixed road-distance scale: full within 250m, linear decline to empty at 4km.
+        // No reachable matching school also has an empty bar.
+        public static float CoverageFill(double metres)
         {
-            if (double.IsNaN(metres) || metres < 0) return 0;
-            if (double.IsPositiveInfinity(metres)) return .92f;
-            if (metres <= 250) return .07f;
-            if (metres <= 500) return .18f;
-            if (metres <= 1000) return .33f;
-            if (metres <= 2000) return .52f;
-            if (metres <= 4000) return .72f;
-            return .86f;
+            if (double.IsNaN(metres) || metres < 0 || double.IsPositiveInfinity(metres)) return 0;
+            return (float)Math.Max(0d, Math.Min(1d, (4000d-metres)/3750d));
         }
         public static float ResidenceAlpha(int count)
             => count <= 0 ? 0 : Math.Min(.95f, .25f + .15f * (float)Math.Log(count + 1, 2));

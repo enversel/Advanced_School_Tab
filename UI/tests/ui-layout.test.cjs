@@ -5,7 +5,7 @@ const ts=require("typescript");
 const Module=require("node:module");
 const React=require("react");
 const {renderToStaticMarkup}=require("react-dom/server");
-const values={EducationActive:false,FilterMask:7,Labels:"[]",Hud:"{}"};
+const values={EducationActive:false,FilterMask:7,Labels:"[]",CoverageBars:"[]",Hud:"{}"};
 function load(path,resolve){
   const output=ts.transpileModule(fs.readFileSync(require.resolve(path),"utf8"),{
     compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React,esModuleInterop:true}
@@ -67,4 +67,26 @@ test("placement legend is absolute; actual native education component is preserv
   const html=render(Panel);
   assert.match(html,/Vanilla education panel/);
   assert.equal((html.match(/role="checkbox"/g)||[]).length,3);
+});
+
+test("cluster card shows weighted ratio and totals, not individual names",()=>{
+  values.Hud=JSON.stringify({mode:1,education:true});
+  values.Labels=JSON.stringify([
+    {id:"a",tier:2,x:.5,y:.5,name:"First",students:277,capacity:1000,ratio:.277,selected:false},
+    {id:"b",tier:2,x:.55,y:.5,name:"Second",students:660,capacity:1600,ratio:.4125,selected:false}
+  ]);
+  const html=render(HUD);
+  assert.match(html,/High schools: 2/);assert.match(html,/937 \/ 2,600/);assert.match(html,/>36<\/span>/);
+  assert.doesNotMatch(html,/First|Second/);
+});
+test("placement bars render opaque blue fills; absent outside placement",()=>{
+  values.Labels="[]";values.CoverageBars=JSON.stringify([["home1",.42,.4,1],["home2",.5,.4,.5],["home3",.6,.4,0]]);
+  values.Hud=JSON.stringify({mode:3,tier:1,education:true});
+  let html=render(HUD);
+  assert.equal((html.match(/class="ast-coverageBar"/g)||[]).length,3);
+  assert.match(html,/width:100%;background-color:#299cff/);
+  assert.match(html,/width:50%;background-color:#299cff/);
+  assert.match(html,/width:0%;background-color:#299cff/);
+  values.Hud=JSON.stringify({mode:1,education:true});
+  assert.doesNotMatch(render(HUD),/class="ast-coverageBar"/);
 });

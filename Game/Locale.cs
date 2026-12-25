@@ -15,6 +15,11 @@ namespace AdvancedSchoolTab
             { "HighSchool", new[] {"High School", "고등학교"} },
             { "College", new[] {"College", "전문대학"} },
             { "University", new[] {"University", "대학교"} },
+            { "ElementaryGroup", new[] {"Elementary schools: {0}", "초등학교 {0}개"} },
+            { "HighSchoolGroup", new[] {"High schools: {0}", "고등학교 {0}개"} },
+            { "CollegeGroup", new[] {"Colleges: {0}", "전문대학 {0}개"} },
+            { "UniversityGroup", new[] {"Universities: {0}", "대학교 {0}개"} },
+            { "CoverageScale", new[] {"Full ≤250 m · empty ≥4 km", "250m 이내 가득 참 · 4km 이상 비어 있음"} },
             { "OnlyElementary", new[] {"Show elementary schools", "초등학교만 표시"} },
             { "OnlyHigh", new[] {"Show high schools", "고등학교만 표시"} },
             { "OnlyHigher", new[] {"Show colleges and universities", "대학교만 표시"} },
@@ -34,8 +39,8 @@ namespace AdvancedSchoolTab
             { "NearFar", new[] {"Near → far", "가까움 → 멂"} },
             { "Density", new[] {"Few → many students", "재학생 적음 → 많음"} },
             { "Group", new[] {"Coverage", "학교 접근성"} },
-            { "Option", new[] {"School exclusion threshold (%)", "음영 계산 시 학교 제외 기준 (%)"} },
-            { "OptionDesc", new[] {"Exclude elementary and high schools at or above this percentage of upgraded capacity. Does not change enrollment or label colors.", "업그레이드 합산 정원 대비 설정값 이상인 초·고등학교를 음영 계산에서 제외합니다. 실제 정원과 라벨 색상은 바뀌지 않습니다."} }
+            { "Option", new[] {"School exclusion threshold (%)", "접근성 계산 시 학교 제외 기준 (%)"} },
+            { "OptionDesc", new[] {"Exclude elementary and high schools at or above this percentage of upgraded capacity. Does not change enrollment or label colors.", "업그레이드 합산 정원 대비 설정값 이상인 초·고등학교를 접근성 계산에서 제외합니다. 실제 정원과 라벨 색상은 바뀌지 않습니다."} }
         };
 
         internal static bool IsKorean

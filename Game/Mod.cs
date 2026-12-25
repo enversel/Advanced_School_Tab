@@ -10,6 +10,7 @@ namespace AdvancedSchoolTab
         internal static readonly ILog Log = LogManager.GetLogger("AdvancedSchoolTab.Mod").SetShowsErrorsInUI(false);
         internal static Setting Settings { get; private set; }
         internal static bool Loaded { get; private set; }
+        internal static System.Action RestoreSchoolMarkers;
 
         public void OnLoad(UpdateSystem updateSystem)
         {
@@ -19,13 +20,15 @@ namespace AdvancedSchoolTab
             Locale.Register(Settings);
             Loaded = true;
             updateSystem.UpdateAt<AstUISystem>(SystemUpdatePhase.UIUpdate);
-            updateSystem.UpdateAt<AstOverlaySystem>(SystemUpdatePhase.Rendering);
+            // Overlay buffer writers must run before the renderer consumes their commands.
+            updateSystem.UpdateAt<AstOverlaySystem>(SystemUpdatePhase.UIUpdate);
             Log.Info("AST 0.1.0 test candidate loaded; passive education context, no toolbar button.");
         }
 
         public void OnDispose()
         {
             Loaded = false;
+            RestoreSchoolMarkers?.Invoke(); RestoreSchoolMarkers=null;
             Settings?.UnregisterInOptionsUI();
             Settings = null;
             Log.Info("AST disposed.");

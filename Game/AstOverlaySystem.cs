@@ -16,6 +16,7 @@ namespace AdvancedSchoolTab
         private readonly List<Shade> visible=new List<Shade>();
         private readonly Dictionary<(int,int),Shade> coarse=new Dictionary<(int,int),Shade>();
         private bool loggedError;
+        private int lastLoggedCount=-1;
         [Preserve] protected override void OnCreate()
         {
             base.OnCreate();
@@ -24,7 +25,7 @@ namespace AdvancedSchoolTab
         }
         [Preserve] protected override void OnUpdate()
         {
-            if(!Mod.Loaded||ui.Shades.Count==0)return;
+            if(!Mod.Loaded||ui.Shades.Count==0){lastLoggedCount=-1;return;}
             try
             {
                 var camera=CameraProjection.Camera;if(camera==null)return;
@@ -54,14 +55,21 @@ namespace AdvancedSchoolTab
                     } while(coarse.Count>12000);
                     visible.Clear();visible.AddRange(coarse.Values);
                 }
+                if(lastLoggedCount<0||(lastLoggedCount==0&&visible.Count>0))
+                { Mod.Log.Info($"AST overlay: {visible.Count}/{ui.Shades.Count} visible homes; {(ui.IsResidence?"residence":"coverage")}."); lastLoggedCount=visible.Count; }
                 if(visible.Count==0)return;
                 var buffer=overlay.GetBuffer(out var dependency);
                 dependency.Complete();
                 foreach(var s in visible)
                 {
-                    Color color=ui.IsResidence?new Color(.10f,.74f,.94f,s.Alpha):
-                        s.Unreachable?new Color(.12f,.07f,.15f,s.Alpha):new Color(0,0,0,s.Alpha);
-                    buffer.DrawCircle(color,s.Position,s.Radius);
+                    // The basic overload uses diameter, not radius. Explicit projected style
+                    // drapes the marks on terrain and makes a visible contrast even at night.
+                    float shade=math.saturate(1f-s.Alpha);
+                    float gray=math.lerp(.035f,.76f,shade*shade);
+                    Color fill=ui.IsResidence?new Color(.10f,.74f,.94f,math.max(.22f,s.Alpha)):
+                        s.Unreachable?new Color(.12f,.07f,.15f,.88f):new Color(gray,gray,gray,.78f);
+                    Color outline=ui.IsResidence?new Color(.25f,.85f,1f,.75f):new Color(.67f,.72f,.78f,.58f);
+                    buffer.DrawCircle(outline,fill,.8f,OverlayRenderSystem.StyleFlags.Projected,default,s.Position,s.Radius*2f);
                 }
                 overlay.AddBufferWriter(default);
             }

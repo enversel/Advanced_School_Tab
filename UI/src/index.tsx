@@ -2,7 +2,8 @@ import React,{useEffect} from "react";
 import {ModRegistrar,ModuleRegistry} from "cs2/modding";
 import {bindValue,trigger,useValue} from "cs2/api";
 import {useLocalization} from "cs2/l10n";
-import {badgeColor,filterBits,Hud,Label,labelText,parse,validLabel} from "./policy";
+import {badgeWidth,badgeHeight,compactSize,filterBits,Hud,Label,labelText,parse,percent,layoutLabels} from "./policy";
+import {schoolIcons,rings,unknownRing} from "./school-art";
 import "./styles.css";
 
 const group="AdvancedSchoolTab";
@@ -11,6 +12,7 @@ const filters=bindValue(group,"FilterMask",7);
 const schoolLabels=bindValue(group,"Labels","[]");
 const hud=bindValue(group,"Hud","{}");
 let panelFound=false;
+let filterElement:HTMLDivElement|null=null;
 
 function useText() {
   const {translate}=useLocalization();
@@ -22,8 +24,8 @@ const enTypes=["","Elementary School","High School","College","University"];
 // These layout constraints intentionally live in JS as well as CSS. A missing
 // stylesheet must never put dozens of badges into the vanilla Game flex layout.
 const worldLayer:React.CSSProperties={position:"absolute",left:0,top:0,width:"100%",height:"100%",pointerEvents:"none"};
-const badgeLayout:React.CSSProperties={position:"absolute",width:"116rem",maxWidth:"116rem",display:"flex",flexDirection:"column",alignItems:"center",transform:"translate(-50%,-100%)",padding:"3rem 6rem",color:"#eaf4fa",fontSize:"12rem",lineHeight:"16rem",textAlign:"center",pointerEvents:"none",whiteSpace:"nowrap"};
-const legendLayout:React.CSSProperties={position:"absolute",right:"20rem",bottom:"125rem",width:"270rem",maxWidth:"320rem",display:"flex",flexDirection:"column",padding:"8rem 12rem",backgroundColor:"rgba(17,37,50,.94)",color:"#e6f0f3",fontSize:"12rem",pointerEvents:"none"};
+const badgeLayout:React.CSSProperties={position:"absolute",width:badgeWidth+"rem",height:badgeHeight+"rem",display:"flex",flexDirection:"column",transform:"translate(-50%,-100%)",color:"#eaf4fa",pointerEvents:"none",whiteSpace:"nowrap"};
+const legendLayout:React.CSSProperties={position:"absolute",right:"46rem",bottom:"125rem",width:"270rem",maxWidth:"320rem",display:"flex",flexDirection:"column",padding:"8rem 12rem",backgroundColor:"rgba(17,37,50,.94)",color:"#e6f0f3",fontSize:"12rem",pointerEvents:"none"};
 
 function FilterRows() {
   const active=useValue(education);
@@ -34,7 +36,7 @@ function FilterRows() {
   },[active]);
   if(!active)return null;
   const text=[t("OnlyElementary","Show elementary schools"),t("OnlyHigh","Show high schools"),t("OnlyHigher","Show colleges and universities")];
-  return <div className="ast-filterRows" role="group" aria-label={t("FilterTitle","School display")}>
+  return <div className="ast-filterRows" ref={element=>{filterElement=element;}} role="group" aria-label={t("FilterTitle","School display")}>
     {filterBits.map((bit,index)=><button key={bit} className="ast-filterRow" role="checkbox"
       aria-checked={(mask&bit)!==0} onClick={()=>trigger(group,"ToggleFilter",bit)}>
       <span className={"ast-checkbox"+((mask&bit)!==0?" ast-checked":"")}>{(mask&bit)!==0?"✓":""}</span>
@@ -42,18 +44,51 @@ function FilterRows() {
     </button>)}
   </div>;
 }
+function nativePanelRight(width:number):number {
+  // Read-only geometry. The AST filters are embedded inside the vanilla panel;
+  // measure ancestors without changing its DOM or relying on hashed CSS names.
+  let e:HTMLElement|null=filterElement,right=0;
+  try{
+    while(e){
+      const r=e.getBoundingClientRect();
+      if(r.left<width*.35&&r.width>150&&r.width<width*.60)right=Math.max(right,r.right);
+      e=e.parentElement;
+    }
+  }catch{}
+  return right;
+}
 function Labels(){
   const value=useValue(schoolLabels);
+  const state=parse<Hud>(useValue(hud),{});
   const t=useText();
   const parsed=parse<Label[]>(value,[]);
-  if(!Array.isArray(parsed))return null;
-  const visible=parsed.filter(validLabel);
-  if(visible.length===0)return null;
+  if(!Array.isArray(parsed)||!parsed.length)return null;
+  let width=1920,height=1080,rem=1;
+  try{
+    width=window.innerWidth||width;height=window.innerHeight||height;
+    const v=parseFloat(getComputedStyle(document.documentElement).fontSize);
+    if(Number.isFinite(v)&&v>0&&v<3)rem=v;
+  }catch{}
+  const placed=layoutLabels(parsed,width,height,rem,!!state.education,state.mode===3,nativePanelRight(width));
   return <div className="ast-worldLabels" aria-hidden="true" style={worldLayer}>
-    {visible.map(l=><div key={l.id} className={"ast-schoolBadge"+(l.selected?" ast-selected":"")}
-      style={{...badgeLayout,left:(100*l.x)+"%",top:(100*l.y)+"%",backgroundColor:badgeColor(l.ratio)}}>
-      <span>{t(types[l.tier],enTypes[l.tier])}</span><strong>{labelText(l.students,l.capacity)}</strong>
-    </div>)}
+    {placed.map(({label:l,compact})=>{
+      const pct=percent(l.ratio);
+      const art=schoolIcons[l.tier===1?0:l.tier===2?1:2];
+      const name=l.name?.trim()||t(types[l.tier],enTypes[l.tier]);
+      const position={left:(100*l.x)+"%",top:(100*l.y)+"%"};
+      if(compact)return <div key={l.id} className="ast-compactBadge" style={{...position,position:"absolute",width:compactSize+"rem",height:compactSize+"rem",transform:"translate(-50%,-100%)"}}><img src={art} className="ast-schoolIcon" alt=""/></div>;
+      return <div key={l.id} className={"ast-schoolBadge"+(l.selected?" ast-selected":"")}
+        style={{...badgeLayout,...position}}>
+        <div className="ast-labelCard">
+          <div className="ast-labelRow"><img src={art} className="ast-schoolIcon" alt=""/><strong className="ast-schoolName">{name}</strong></div>
+          <div className="ast-labelRow">
+            <div className="ast-ring"><img src={pct===null?unknownRing:rings[Math.min(pct,100)]} alt=""/><span>{pct===null?"?":pct}</span></div>
+            <strong className="ast-schoolCount">{labelText(l.students,l.capacity)}</strong>
+          </div>
+        </div>
+        <div className="ast-labelTail"/>
+      </div>;
+    })}
   </div>;
 }
 function Legend(){

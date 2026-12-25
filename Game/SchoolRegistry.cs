@@ -24,6 +24,7 @@ namespace AdvancedSchoolTab
     {
         internal Entity Entity, Road, Street;
         internal SchoolTier Tier;
+        internal string Name;
         internal int? Students, Capacity;
         internal float3 Position;
         internal float RoadPosition;
@@ -89,6 +90,7 @@ namespace AdvancedSchoolTab
                     var row = new SchoolRow
                     {
                         Entity = e, Tier = tier, Capacity = capacity, Students = enrolled,
+                        Name = includeStats ? names.GetRenderedLabelName(e) : null,
                         Position = em.GetComponentData<Transform>(e).m_Position, Road = building.m_RoadEdge,
                         RoadPosition = building.m_CurvePosition, Street = GetStreet(building.m_RoadEdge),
                         MarkerHeight = em.HasComponent<ObjectGeometryData>(prefab)
@@ -147,6 +149,7 @@ namespace AdvancedSchoolTab
                 var name = SchoolPolicy.NextName(roadName, row.Tier, ko, set, count + 1);
                 if (string.IsNullOrEmpty(name)) continue;
                 names.SetCustomName(entity, name);
+                row.Name = name;
                 set.Add(name); existingCounts[key] = count + 1; done.Add(entity);
                 Mod.Log.Info("AST named newly placed school: " + name);
             }

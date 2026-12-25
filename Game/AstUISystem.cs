@@ -9,6 +9,7 @@ using Game.Buildings;
 using Game.Common;
 using Game.Net;
 using Game.Prefabs;
+using Game.Rendering;
 using Game.Tools;
 using Game.UI;
 using Newtonsoft.Json;
@@ -43,7 +44,7 @@ namespace AdvancedSchoolTab
     }
     internal sealed class LabelDto
     {
-        public string id;
+        public string id,name;
         public int tier;
         public int? students,capacity;
         public double? ratio;
@@ -66,6 +67,7 @@ namespace AdvancedSchoolTab
         private InfoviewPrefab education;
         private SchoolRegistry registry;
         private CoverageController coverage;
+        private SchoolMarkerVisibility markers;
         private SchoolFilter filters=SchoolFilter.All;
         private AstMode mode;
         private SchoolTier placement;
@@ -106,6 +108,8 @@ namespace AdvancedSchoolTab
             infoQuery=GetEntityQuery(ComponentType.ReadOnly<InfoviewData>(),ComponentType.ReadOnly<PrefabData>());
             registry=new SchoolRegistry(EntityManager,names,schoolQuery);
             coverage=new CoverageController(EntityManager,edgeQuery,nodeQuery,homeQuery);
+            markers=new SchoolMarkerVisibility(EntityManager, GetEntityQuery(ComponentType.ReadOnly<BuildingMarkerData>(), ComponentType.ReadOnly<NotificationIconData>()), World.GetOrCreateSystemManaged<NotificationIconRenderSystem>(), prefabs);
+            Mod.RestoreSchoolMarkers=()=>markers?.SetActive(false);
             AddBinding(labelsBinding=new ValueBinding<string>(Group,"Labels","[]"));
             AddBinding(hudBinding=new ValueBinding<string>(Group,"Hud","{}"));
             AddBinding(filterBinding=new ValueBinding<int>(Group,"FilterMask",(int)SchoolFilter.All));
@@ -128,7 +132,8 @@ namespace AdvancedSchoolTab
         }
         private void ResetWorld()
         {
-            registry?.Reset();coverage?.Stop();
+            registry?.Reset();coverage?.Stop();markers?.SetActive(false);
+            panelConnected=false;
             education=null;loggedInfo=false;
             selected=Entity.Null;placement=SchoolTier.None;mode=AstMode.Off;
             nextSchoolRefresh=nextResidences=nextLabel=0;
@@ -178,7 +183,7 @@ namespace AdvancedSchoolTab
         [Preserve] protected override void OnUpdate()
         {
             if(!Mod.Loaded||!ready||tools.actionMode!=GameMode.Game)
-            {if(mode!=AstMode.Off){coverage.Stop();residenceShades.Clear();mode=AstMode.Off;} PublishOff();return;}
+            {markers?.SetActive(false);if(mode!=AstMode.Off){coverage.Stop();residenceShades.Clear();mode=AstMode.Off;} PublishOff();return;}
             try
             {
                 double now=UnityEngine.Time.realtimeSinceStartupAsDouble;
@@ -201,6 +206,7 @@ namespace AdvancedSchoolTab
                     nextResidences=nextLabel=0;
                 }
                 mode=next;placement=currentTier;selected=selectedEntity;
+                markers?.SetActive(mode!=AstMode.Off&&panelConnected);
                 string context=$"{mode}|{placement}|{(hasSchool?selected.Index:-1)}";
                 if(lastContext!=context)
                 {lastContext=context;Mod.Log.Info("AST context: "+context);}
@@ -247,7 +253,7 @@ namespace AdvancedSchoolTab
                 // No repeated error storms, stale overlay or writes after an unexpected SDK incompatibility.
                 string key=error.GetType().FullName+":"+error.Message;
                 if(lastFault!=key){lastFault=key;Mod.Log.Error(error);}
-                coverage.Stop();residenceShades.Clear();mode=AstMode.Off;
+                coverage.Stop();residenceShades.Clear();mode=AstMode.Off;markers?.SetActive(false);
                 ready=false;PublishOff();
             }
         }
@@ -262,7 +268,7 @@ namespace AdvancedSchoolTab
                 if(!SchoolPolicy.Visible(row.Tier,filter)||!registry.Valid(row.Entity))continue;
                 var p=row.Position; p.y+=row.MarkerHeight;
                 if(!CameraProjection.TryProject(matrix,p,out float x,out float y))continue;
-                rows.Add(new LabelDto{id=row.Entity.Index+":"+row.Entity.Version,tier=(int)row.Tier,
+                rows.Add(new LabelDto{id=row.Entity.Index+":"+row.Entity.Version,tier=(int)row.Tier,name=row.Name,
                     students=row.Students,capacity=row.Capacity,ratio=SchoolPolicy.Occupancy(row.Students,row.Capacity),
                     x=x,y=y,selected=mode==AstMode.Selected&&selected==row.Entity});
             }
@@ -273,14 +279,8 @@ namespace AdvancedSchoolTab
                 int c=b.selected.CompareTo(a.selected);
                 return c!=0?c:string.CompareOrdinal(a.id,b.id);
             });
-            var cells=new HashSet<(int,int)>();
-            var visible=new List<LabelDto>();
-            foreach(var row in rows)
-            {
-                var cell=((int)(row.x*22),(int)(row.y*27));
-                if(cells.Add(cell))visible.Add(row);
-            }
-            UpdateLabels(JsonConvert.SerializeObject(visible));
+            // UI performs accurate label-rectangle overlap and native panel exclusion.
+            UpdateLabels(JsonConvert.SerializeObject(rows));
         }
         private void UpdateLabels(string value)
         {if(value!=lastLabels){lastLabels=value;labelsBinding?.Update(value);}}
@@ -293,7 +293,7 @@ namespace AdvancedSchoolTab
         }
         [Preserve] protected override void OnDestroy()
         {
-            coverage?.Dispose();registry?.Reset();residenceShades.Clear();
+            markers?.SetActive(false);Mod.RestoreSchoolMarkers=null;coverage?.Dispose();registry?.Reset();residenceShades.Clear();
             base.OnDestroy();
         }
     }

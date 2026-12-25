@@ -16,8 +16,10 @@ function load(path,resolve){
   return m.exports;
 }
 const policy=load("../src/policy.ts",require);
+const art=load("../src/school-art.ts",require);
 const ui=load("../src/index.tsx",id=>{
   if(id==="./policy")return policy;
+  if(id==="./school-art")return art;
   if(id.endsWith(".css"))return {};
   if(id==="cs2/api")return {
     bindValue:(_,name,fallback)=>({name,fallback}),
@@ -45,11 +47,15 @@ test("inactive HUD adds no node to game layout",()=>{
 });
 test("without loaded CSS, saturated label stays absolute and bounded",()=>{
   values.Hud=JSON.stringify({mode:1,education:true});
-  values.Labels=JSON.stringify([{id:"a",tier:1,x:.4,y:.5,students:2000,capacity:2000,ratio:1,selected:false}]);
+  values.Labels=JSON.stringify([{id:"a",tier:1,x:.4,y:.5,name:"Example Elementary",students:2000,capacity:2000,ratio:1,selected:false}]);
   const html=render(HUD);
   assert.match(html,/class="ast-hudRoot" style="position:absolute/);
-  assert.match(html,/class="ast-schoolBadge" style="position:absolute;width:116rem;max-width:116rem/);
-  assert.match(html,/left:40%;top:50%;background-color:rgb\(183,29,41\)/);
+  assert.match(html,/class="ast-schoolBadge" style="position:absolute;width:184rem;height:70rem/);
+  assert.match(html,/left:40%;top:50%/);
+  assert.match(html,/Example Elementary/);
+  assert.match(html,/>100<\/span>/);
+  assert.match(html,/2,000 \/ 2,000/);
+  assert.match(html,/data:image\/png;base64/);
   assert.doesNotMatch(html,/class="ast-legend"/);
 });
 test("placement legend is absolute; actual native education component is preserved",()=>{

@@ -22,12 +22,13 @@
     padding:4rem 0; color:#ecf3f7;
 }
 .ast-filterRow {
-    display:flex; flex-direction:row; align-items:center; height:28rem; padding:2rem 4rem;
+    display:flex; flex-direction:row; align-items:center; min-height:28rem; height:auto; flex-shrink:0; padding:2rem 4rem;
     text-align:left; background:transparent; border:0; color:#ecf3f7;font-size:14rem;
 }
+.ast-filterRow > span:last-child {flex:1;min-width:0;white-space:normal;}
 .ast-filterRow:hover {background:rgba(110,183,222,.14);}
 .ast-checkbox{
-    width:18rem;height:18rem;line-height:16rem;text-align:center;
+    width:18rem;height:18rem;flex-shrink:0;line-height:16rem;text-align:center;
     border:1rem solid #88a8ba;border-radius:3rem;margin-right:8rem;
     font-size:13rem;color:white;background:rgba(0,0,0,.2);
 }

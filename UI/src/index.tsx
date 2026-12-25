@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState} from "react";
 import {ModRegistrar,ModuleRegistry} from "cs2/modding";
 import {bindValue,trigger,useValue} from "cs2/api";
 import {useLocalization} from "cs2/l10n";
-import {badgeWidth,badgeHeight,compactSize,barWidth,barHeight,filterBits,Hud,Label,CoverageBar,labelText,parse,percent,layoutLabels,layoutBars} from "./policy";
+import {badgeWidth,badgeHeight,compactSize,barWidth,barHeight,filterBits,Hud,Label,CoverageBar,labelText,localeInt,localePercent,parse,percent,layoutLabels,layoutBars} from "./policy";
 import {schoolIcons,rings,unknownRing} from "./school-art";
 import "./styles.css";
 
@@ -21,7 +21,7 @@ function useText() {
 }
 const types=["","Elementary","HighSchool","College","University"];
 const enTypes=["","Elementary School","High School","College","University"];
-const groupNames=["","Elementary schools: {0}","High schools: {0}","Colleges: {0}","Universities: {0}"];
+const groupNames=["","{0} · Elementary schools","{0} · High schools","{0} · Colleges","{0} · Universities"];
 
 // These layout constraints intentionally live in JS as well as CSS. A missing
 // stylesheet must never put dozens of badges into the vanilla Game flex layout.
@@ -64,6 +64,7 @@ function Labels(){
   const barValue=useValue(coverageBars);
   const state=parse<Hud>(useValue(hud),{});
   const t=useText();
+  const locale=t("LocaleId","en-US");
   const ruler=useRef<HTMLDivElement|null>(null);
   const [,reflow]=useState(0);
   useEffect(()=>{reflow(n=>n+1);},[]);
@@ -103,16 +104,16 @@ function Labels(){
     {placed.map(({label:l,compact})=>{
       const pct=percent(l.ratio);
       const art=schoolIcons[l.tier===1?0:l.tier===2?1:2];
-      const name=(l.count||1)>1?t(types[l.tier]+"Group",groupNames[l.tier]).replace("{0}",String(l.count)):l.name?.trim()||t(types[l.tier],enTypes[l.tier]);
+      const name=(l.count||1)>1?t(types[l.tier]+"Group",groupNames[l.tier]).replace("{0}",localeInt(l.count||1,locale)):l.name?.trim()||t(types[l.tier],enTypes[l.tier]);
       const position={left:(100*l.x)+"%",top:(100*l.y)+"%"};
-      if(compact)return <div key={l.id} className="ast-compactBadge" style={{...position,position:"absolute",width:compactSize+"rem",height:compactSize+"rem",transform:"translate(-50%,-100%)"}}><img src={art} className="ast-schoolIcon" alt=""/>{(l.count||1)>1&&<span className="ast-compactCount">{l.count}</span>}</div>;
+      if(compact)return <div key={l.id} className="ast-compactBadge" style={{...position,position:"absolute",width:compactSize+"rem",height:compactSize+"rem",transform:"translate(-50%,-100%)"}}><img src={art} className="ast-schoolIcon" alt=""/>{(l.count||1)>1&&<span className="ast-compactCount">{localeInt(l.count||1,locale)}</span>}</div>;
       return <div key={l.id} className={"ast-schoolBadge"+(l.selected?" ast-selected":"")}
         style={{...badgeLayout,...position}}>
         <div className="ast-labelCard">
           <div className="ast-labelRow"><img src={art} className="ast-schoolIcon" alt=""/><strong className="ast-schoolName">{name}</strong></div>
           <div className="ast-labelRow">
             <div className="ast-ring"><img src={pct===null?unknownRing:rings[Math.min(pct,100)]} alt=""/><span>{pct===null?"?":pct}</span></div>
-            <strong className="ast-schoolCount">{labelText(l.students,l.capacity)}</strong>
+            <strong className="ast-schoolCount">{labelText(l.students,l.capacity,locale)}</strong>
           </div>
         </div>
         <div className="ast-labelTail"/>
@@ -123,6 +124,7 @@ function Labels(){
 function Legend(){
   const state=parse<Hud>(useValue(hud),{});
   const t=useText();
+  const locale=t("LocaleId","en-US");
   useEffect(()=>{
     if(!state.education||state.panelConnected)return;
     if(!panelFound){trigger(group,"PanelProbe","missing");return;}
@@ -141,26 +143,26 @@ function Legend(){
   return <div className="ast-legend" style={legendLayout}>
     {isPlacement&&<>
       <strong>{t("Coverage","Road distance to eligible schools")}</strong>
-      <span>{t(types[state.tier||0],enTypes[state.tier||0])} · {state.eligible||0}/{state.total||0}</span>
-      {(state.tier===1||state.tier===2)&&<span>{t("Threshold","Exclude at or above")} {state.threshold||95}%</span>}
+      <span>{t(types[state.tier||0],enTypes[state.tier||0])} · {localeInt(state.eligible||0,locale)}/{localeInt(state.total||0,locale)}</span>
+      {(state.tier===1||state.tier===2)&&<span>{t("Threshold","Exclude at or above")} {localePercent(state.threshold||95,locale)}</span>}
       {!!state.state&&<span className="ast-warning">{t(statuses[state.state],messages[state.state])}</span>}
-      {!!state.missing&&<span>{t("MissingData","Some school or road access data is unavailable")} ({state.missing})</span>}
+      {!!state.missing&&<span>{t("MissingData","Some school or road access data is unavailable")} ({localeInt(state.missing,locale)})</span>}
       <div className="ast-coverageLegend"><i style={{width:"100%"}}/><i style={{width:"55%"}}/><i style={{width:"8%"}}/></div>
-      <span>{t("CoverageScale","Full ≤{0} m · empty ≥{1} m").replace("{0}",fullDistance.toLocaleString()).replace("{1}",maxDistance.toLocaleString())}</span>
+      <span>{t("CoverageScale","Full ≤{0} m · empty ≥{1} m").replace("{0}",localeInt(fullDistance,locale)).replace("{1}",localeInt(maxDistance,locale))}</span>
       <span><i className="ast-greenSwatch"/> {t("PreviewGain","Green: predicted improvement")}</span>
       {state.preview===1&&<span className="ast-warning">{t("PreviewCalculating","Calculating placement preview…")}</span>}
       {!state.preview&&<span>{t("PreviewRoad","Connect preview to a road to estimate")}</span>}
       {state.preview===3&&<span className="ast-warning">{t("PreviewUnavailable","Preview road connection unavailable")}</span>}
       {state.capacityReady?<span><i className="ast-redSwatch"/> {t("CapacityShortage","Red frame: estimated seat shortage")}</span>:
         <span>{t("CapacityPending","Student/capacity estimate not yet available")}</span>}
-      {!!state.missingDemand&&<span>{t("DemandMissing","Student residences unknown")} ({state.missingDemand})</span>}
-      {!!state.unreachable&&<span><i className="ast-unreachable"/> {t("Unreachable","Unreachable road access")} ({state.unreachable})</span>}
+      {!!state.missingDemand&&<span>{t("DemandMissing","Student residences unknown")} ({localeInt(state.missingDemand,locale)})</span>}
+      {!!state.unreachable&&<span><i className="ast-unreachable"/> {t("Unreachable","Unreachable road access")} ({localeInt(state.unreachable,locale)})</span>}
     </>}
     {isSelected&&<>
       <strong>{state.selectedName}</strong>
-      <span>{t("Residence","Homes of enrolled students")} · {state.students||0}</span>
+      <span>{t("Residence","Homes of enrolled students")} · {localeInt(state.students||0,locale)}</span>
       <div className="ast-densityGradient"/><span>{t("Density","Few → many students")}</span>
-      {!!state.unknownHomes&&<span>{t("MissingHomes","Some residences are unknown")} ({state.unknownHomes})</span>}
+      {!!state.unknownHomes&&<span>{t("MissingHomes","Some residences are unknown")} ({localeInt(state.unknownHomes,locale)})</span>}
     </>}
   </div>;
 }

@@ -113,3 +113,12 @@ test("distance bars respect UI and cards; dense view retains least served",()=>{
   assert.deepEqual(visible.map(b=>b[0]),["far","middle"]);
   assert.equal(p.layoutBars([["close",.44,.47,1],["far",.401,.47,0]],[],2048,864,1,true).length,2);
 });
+
+test("numbers follow selected game locale independently of browser locale",()=>{
+  assert.equal(p.labelText(1531,1600,"de-DE"),"1.531 / 1.600");
+  assert.equal(p.labelText(1531,1600,"fr-FR"),"1\u00a0531 / 1\u00a0600");
+  assert.equal(p.labelText(1531,1600,"zh-HANS"),"1,531 / 1,600");
+  assert.equal(p.labelText(null,1600,"ko-KR"),"? / 1,600");
+  assert.equal(p.localePercent(95,"fr-FR"),"95\u00a0%");
+  assert.equal(p.localePercent(95,"pl-PL"),"95%");
+});

@@ -36,6 +36,18 @@ namespace AdvancedSchoolTab
         [SettingsUISlider(min = 250, max = 10000, step = 250, scalarMultiplier = 1)]
         public int HigherDistanceMeters
         {get=>higherDistance;set=>higherDistance=SchoolPolicy.ClampRoadDistance(value);}
+        // Native action button at the end of the Coverage group; not a saved toggle.
+        [SettingsUISection(TabGeneral, GroupCoverage)]
+        [SettingsUIButton]
+        public bool ResetAccessibility
+        {
+            set
+            {
+                if (!value) return;
+                SetDefaults();
+                ApplyAndSave();
+            }
+        }
         internal int DistanceFor(SchoolTier tier)=>tier==SchoolTier.Elementary?ElementaryDistanceMeters:
             tier==SchoolTier.HighSchool?HighSchoolDistanceMeters:HigherDistanceMeters;
         public override void SetDefaults()

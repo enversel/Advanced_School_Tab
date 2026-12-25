@@ -3,6 +3,7 @@
  <ItemGroup>
   <Compile Include="../../Core/*.cs"/>
   <Compile Include="../../Game/CoverageNetwork.cs"/>
+  <Compile Include="../../Game/Setting.cs"/>
   <Compile Include="SdkShapes.cs"/>
   <Compile Include="Program.cs"/>
  </ItemGroup>

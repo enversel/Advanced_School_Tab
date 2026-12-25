@@ -6,6 +6,7 @@ const Module=require("node:module");
 const React=require("react");
 const {renderToStaticMarkup}=require("react-dom/server");
 const values={EducationActive:false,FilterMask:7,Labels:"[]",CoverageBars:"[]",Hud:"{}"};
+let translations={};
 function load(path,resolve){
   const output=ts.transpileModule(fs.readFileSync(require.resolve(path),"utf8"),{
     compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React,esModuleInterop:true}
@@ -26,7 +27,7 @@ const ui=load("../src/index.tsx",id=>{
     useValue:binding=>values[binding.name]??binding.fallback,
     trigger:()=>{}
   };
-  if(id==="cs2/l10n")return {useLocalization:()=>({translate:(_,fallback)=>fallback})};
+  if(id==="cs2/l10n")return {useLocalization:()=>({translate:(key,fallback)=>translations[key]??fallback})};
   return require(id);
 });
 let HUD, Panel;
@@ -76,7 +77,7 @@ test("cluster card shows weighted ratio and totals, not individual names",()=>{
     {id:"b",tier:2,x:.55,y:.5,name:"Second",students:660,capacity:1600,ratio:.4125,selected:false}
   ]);
   const html=render(HUD);
-  assert.match(html,/High schools: 2/);assert.match(html,/937 \/ 2,600/);assert.match(html,/>36<\/span>/);
+  assert.match(html,/2 · High schools/);assert.match(html,/937 \/ 2,600/);assert.match(html,/>36<\/span>/);
   assert.doesNotMatch(html,/First|Second/);
 });
 test("placement bars render opaque blue fills; absent outside placement",()=>{
@@ -105,4 +106,27 @@ test("forecast is incremental green and red frame only on shortage; dynamic cuto
   html=render(HUD);
   assert.doesNotMatch(html,/class="ast-previewGain"/);
   assert.match(html,/Full ≤62 m · empty ≥250 m/);
+});
+
+test("localized native labels, placement legend and group counts use game locale",()=>{
+  translations={
+    "AdvancedSchoolTab.LocaleId":"de-DE",
+    "AdvancedSchoolTab.OnlyElementary":"Grundschulen anzeigen",
+    "AdvancedSchoolTab.Coverage":"Straßenentfernung",
+    "AdvancedSchoolTab.CoverageScale":"Voll ≤{0} m · leer ≥{1} m",
+    "AdvancedSchoolTab.ElementaryGroup":"{0} · Grundschulen"
+  };
+  values.Hud=JSON.stringify({mode:3,tier:1,eligible:4,total:18,threshold:95,maxDistance:4000,education:true});
+  values.Labels=JSON.stringify([
+    {id:"localized1",tier:1,x:.55,y:.4,name:"Existing",students:1000,capacity:2000,ratio:.5,selected:false},
+    {id:"localized2",tier:1,x:.55,y:.4,name:"Existing",students:1500,capacity:2000,ratio:.75,selected:false}
+  ]);
+  values.EducationActive=true;
+  const html=render(HUD);
+  assert.match(html,/2 · Grundschulen/);
+  assert.match(html,/2\.500 \/ 4\.000/);
+  assert.match(html,/Straßenentfernung/);
+  assert.match(html,/4\.000 m/);
+  assert.match(render(Panel),/Grundschulen anzeigen/);
+  translations={};
 });

@@ -1,6 +1,6 @@
 # AST Windows 개발 테스트
 
-**현재 버전은 v0.1.0 첫 테스트 후보입니다.** CS2 게임을 종료하고 새 테스트 세이브 사본을 준비합니다. CS2 모딩 툴체인은 게임 옵션의 Modding에서 설치되어 있어야 합니다. .NET 8 SDK(독립 테스트), 게임 툴체인이 지원하는 .NET SDK(실제 모드), Node.js 18 이상이 필요합니다. 각 명령은 순서대로 실행하고 오류 발생 시 그 단계에서 멈춥니다.
+**현재 버전은 v0.1.0 최종 배포 후보입니다.** CS2 게임을 종료하고 새 테스트 세이브 사본을 준비합니다. CS2 모딩 툴체인은 게임 옵션의 Modding에서 설치되어 있어야 합니다. .NET 8 SDK(독립 테스트), 게임 툴체인이 지원하는 .NET SDK(실제 모드), Node.js 18 이상이 필요합니다. 각 명령은 순서대로 실행하고 오류 발생 시 그 단계에서 멈춥니다.
 
 ## 1. 소스 준비
 
@@ -32,6 +32,12 @@ dotnet run --project .\Tests\AstTests.csproj -c Release
 ```powershell
 dotnet run --project .\Tests\AdapterFixtures\AdapterFixtures.csproj -c Release
 ```
+
+```powershell
+dotnet run --project .\Tests\Localization\Localization.csproj -c Release
+```
+
+Localization 테스트는 10개 언어 카탈로그, 옵션/오버레이 키, 자리표시자, 신규 이름 및 폴백을 확인합니다(모형 SDK).
 
 AdapterFixtures는 직접 만든 작은 API 모형에 실제 차선 스냅샷 변환/거리 계산 코드를 연결합니다. **Game.dll의 실제 API, 차선 데이터 의미, 게임 성능 검증을 대체하지 않습니다.**
 
@@ -113,3 +119,9 @@ Get-Content $log -Tail 250
 - 실제 재학생 거주지 집계 완료 후 정원 부족 빨간 테두리 표시. 충분한 새 학교 예상 배치 후 테두리 변화 확인. 도로 거리 밖 또는 연결 없음은 빈 막대이며 정원 부족과 구별.
 - 옵션 초기화 시 95%, 초등 4,000m/고등 4,000m/대학교 8,000m. 세 값 각각 250~10,000m/250m 단계, 독립 저장/재로드, 실제 배치 막대·정원 추정 갱신 확인. 기존 저장된 사용자 포화율 변경 없음.
 - 로그: `AST placement preview: resolved temporary school road connection`, `AST placement forecast: ... improved homes, ... shortage homes`, `AST student demand: tier=..., actual enrolled ...`. 미리보기 도로를 인식하지 못할 경우 probe 로그 전달.
+
+### 최종 배포 전 회귀 테스트
+
+- 옵션 네 값을 기본값과 다르게 바꾸고 하단의 기본값으로 재설정 버튼 클릭: 95 / 4000 / 4000 / 8000이 즉시 표시되는지 및 설정 재진입·게임 재시작 후 저장되는지 확인. 교육 건물 배치 범례와 거리 막대도 기본값에 맞춰 갱신되어야 한다.
+- 한국어·영어로 교육 탭, 3개 필터, 학교 라벨, 배치 범례, 옵션 및 새 학교 자동 명명을 확인. 다른 8개 언어에서도 옵션·레이블·범례·번호 문법이 현지화되고 길거나 비라틴 문자가 잘리지 않는지 확인. 언어 변경 시 기존 저장된 학교 이름은 유지한다.
+- b524e72는 사용자 실게임 5개 항목 통과. 이 배포 후보의 새 버튼과 현지화는 별도 게임 검증이 필요하다.

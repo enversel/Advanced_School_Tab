@@ -101,3 +101,24 @@ namespace AdvancedSchoolTab
         internal sealed class FixtureLog{internal void Info(string s){} internal void Error(Exception e){}}
     }
 }
+
+// Native Options UI shapes, for testing the reset handler only.
+namespace Colossal.IO.AssetDatabase {
+    [AttributeUsage(AttributeTargets.Class)] public sealed class FileLocationAttribute:Attribute {public FileLocationAttribute(string path){}}
+}
+namespace Game.Modding {
+    public interface IMod {}
+    public abstract class ModSetting {
+        protected ModSetting(IMod mod){}
+        public abstract void SetDefaults();
+        public int SaveCount {get;private set;}
+        public void ApplyAndSave()=>SaveCount++;
+    }
+}
+namespace Game.Settings {
+    public sealed class SettingsUIGroupOrderAttribute:Attribute {public SettingsUIGroupOrderAttribute(params string[] names){}}
+    public sealed class SettingsUIShowGroupNameAttribute:Attribute {public SettingsUIShowGroupNameAttribute(params string[] names){}}
+    public sealed class SettingsUISectionAttribute:Attribute {public SettingsUISectionAttribute(string tab,string group){}}
+    public sealed class SettingsUISliderAttribute:Attribute {public int min,max,step,scalarMultiplier;}
+    public sealed class SettingsUIButtonAttribute:Attribute {}
+}

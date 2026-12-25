@@ -89,6 +89,17 @@ static class Program
         Check(!CoverageRequest.Make(new[]{near},SchoolTier.Elementary,95,250).Same(CoverageRequest.Make(new[]{near},SchoolTier.Elementary,95,4000)),
             "option invalidates baseline");
         Check(CoverageRequest.Make(new[]{otherTier},SchoolTier.University,95).MaxDistance==8000,"higher default range");
+        var settings = new Setting(null);
+        Check(settings.CoverageExclusionPercent==95&&settings.ElementaryDistanceMeters==4000&&settings.HighSchoolDistanceMeters==4000&&settings.HigherDistanceMeters==8000,"default settings");
+        settings.CoverageExclusionPercent=75;
+        settings.ElementaryDistanceMeters=250;
+        settings.HighSchoolDistanceMeters=10000;
+        settings.HigherDistanceMeters=6500;
+        settings.ResetAccessibility=false;
+        Check(settings.CoverageExclusionPercent==75&&settings.ElementaryDistanceMeters==250&&settings.HighSchoolDistanceMeters==10000&&settings.HigherDistanceMeters==6500&&settings.SaveCount==0,"false button event does not reset or save");
+        settings.ResetAccessibility=true;
+        Check(settings.CoverageExclusionPercent==95&&settings.ElementaryDistanceMeters==4000&&settings.HighSchoolDistanceMeters==4000&&settings.HigherDistanceMeters==8000&&settings.SaveCount==1,"reset button restores and saves all four values");
+        Check(settings.DistanceFor(SchoolTier.College)==8000&&settings.DistanceFor(SchoolTier.University)==8000,"higher education shared range after reset");
         Console.WriteLine($"AST adapter fixtures: {count} checks passed (mock shapes, NOT game SDK).");
     }
 }

@@ -143,7 +143,7 @@ namespace AdvancedSchoolTab
             }
             var ordered = new List<Entity>(pending);
             ordered.Sort((x,y) => x.Index.CompareTo(y.Index));
-            bool ko = Locale.IsKorean;
+            string locale = Locale.Active;
             foreach (var entity in ordered)
             {
                 if (!Schools.TryGetValue(entity, out var row)) { done.Add(entity); continue; }
@@ -157,7 +157,7 @@ namespace AdvancedSchoolTab
                 var key = (row.Street, row.Tier);
                 if (!used.TryGetValue(key, out var set)) used[key] = set = new HashSet<string>(StringComparer.Ordinal);
                 existingCounts.TryGetValue(key, out int count);
-                var name = SchoolPolicy.NextName(roadName, row.Tier, ko, set, count + 1);
+                var name = LocaleCatalog.NextSchoolName(roadName, row.Tier, locale, set, count + 1);
                 if (string.IsNullOrEmpty(name)) continue;
                 names.SetCustomName(entity, name);
                 row.Name = name;

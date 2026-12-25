@@ -19,8 +19,19 @@ export function badgeColor(ratio:number|null):string {
   const mix=(a:number,b:number)=>Math.round(a+(b-a)*r);
   return "rgb("+mix(36,183)+","+mix(76,29)+","+mix(95,41)+")";
 }
-export function labelText(students:number|null, capacity:number|null):string {
-  return (students===null?"?":students.toLocaleString())+" / "+(capacity===null?"?":capacity.toLocaleString());
+// CS2's game language can differ from the platform/browser default. Group
+// whole counts explicitly so Cohtml's limited Intl support cannot change them.
+export function localeInt(value:number,locale="en-US"):string {
+  const language=locale.toLowerCase().split("-")[0];
+  const separator=["de","es","pt"].includes(language)?".":["fr","pl","ru"].includes(language)?" ":",";
+  return String(value).replace(/\B(?=(\d{3})+(?!\d))/g,separator);
+}
+export function localePercent(value:number,locale="en-US"):string {
+  const language=locale.toLowerCase().split("-")[0];
+  return localeInt(value,locale)+(["de","es","fr","ru"].includes(language)?" %":"%");
+}
+export function labelText(students:number|null, capacity:number|null,locale="en-US"):string {
+  return (students===null?"?":localeInt(students,locale))+" / "+(capacity===null?"?":localeInt(capacity,locale));
 }
 
 export const badgeWidth=184, badgeHeight=70, compactSize=30, barWidth=32, barHeight=8;

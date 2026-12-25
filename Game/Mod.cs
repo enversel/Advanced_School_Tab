@@ -22,7 +22,7 @@ namespace AdvancedSchoolTab
             updateSystem.UpdateAt<AstUISystem>(SystemUpdatePhase.UIUpdate);
             // Overlay buffer writers must run before the renderer consumes their commands.
             updateSystem.UpdateAt<AstOverlaySystem>(SystemUpdatePhase.UIUpdate);
-            Log.Info("AST 0.1.0 test candidate loaded; passive education context, no toolbar button.");
+            Log.Info("AST 0.1.0 loaded; passive education context, no toolbar button.");
         }
 
         public void OnDispose()

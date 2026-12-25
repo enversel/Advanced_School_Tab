@@ -163,3 +163,13 @@ test("compact labels size according to school name and remain bounded to 150 per
   assert.ok(p.labelWidth({...long,capacityEditable:false},true,false)<=p.badgeWidth*1.5);
   assert.equal(p.adjustmentPayload({...short,id:"cluster:1:2|2:3",count:2},1),null);
 });
+
+test("unestimated single schools remain inspectable but cannot apply",()=>{
+  const l={id:"1:2",tier:1,x:.55,y:.5,capacity:1000,recommendedCapacity:null,capacityEditable:true,ratio:.5,students:500,selected:false};
+  assert.equal(p.inspectableSchool(l),true);
+  assert.equal(p.hasRecommendation(l),false);assert.equal(p.canOptimizeSchool(l),false);
+  assert.equal(p.inspectableSchool({...l,id:"cluster:1:2|3:4",count:2}),false);
+  assert.equal(p.canOptimizeSchool({...l,recommendedCapacity:400}),false);
+  const isolated=p.layoutLabels([l],2048,864,1,true,false,0,true,true);
+  assert.equal(p.layoutOptimizationTargets(isolated,2048,864,1).length,1);
+});

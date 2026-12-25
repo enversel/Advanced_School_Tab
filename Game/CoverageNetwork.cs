@@ -338,6 +338,81 @@ namespace AdvancedSchoolTab
             return counts;
         }
 
+        internal Dictionary<Entity,double> NearestWeightedDemand(CaptureData snapshot,
+            IReadOnlyList<CoverageRequest.Site> schools, IReadOnlyDictionary<Entity,double> homes,
+            int maxDistance,CancellationToken token,out double missingHomes,out int missingSchools,out double unreachable)
+        {
+            var counts=new Dictionary<Entity,double>();
+            missingHomes=unreachable=0;missingSchools=0;
+            var seeds=new List<DirectedNetwork.SchoolAccess>();
+            for(int i=0;i<schools.Count;i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var a=Accesses(schools[i].Road,schools[i].Position);
+                if(a.Count==0)missingSchools++;
+                foreach(var access in a)seeds.Add(new DirectedNetwork.SchoolAccess(i,access));
+            }
+            if(missingSchools>0)return counts;
+            var distances=graph.ToNearestSchools(seeds,maxDistance,token);
+            var seen=new HashSet<Entity>();
+            foreach(var home in snapshot.Homes)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!homes.TryGetValue(home.Entity,out double n)||n<=0||!seen.Add(home.Entity))continue;
+                var a=Accesses(home.Road,home.RoadPosition);
+                if(a.Count==0){missingHomes+=n;continue;}
+                var nearest=distances.From(a);
+                if(nearest.SchoolIndex<0){unreachable+=n;continue;}
+                var school=schools[nearest.SchoolIndex].Entity;
+                counts.TryGetValue(school,out double previous);counts[school]=previous+n;
+            }
+            foreach(var home in homes)
+                if(!seen.Contains(home.Key)&&home.Value>0)missingHomes+=home.Value;
+            return counts;
+        }
+
+        // Build only demand-bearing home pairs once; use both original prefab
+        // capacities (stable planning) and current capacities (shortage preview).
+        internal (CapacityAllocation.WeightedResult planned,CapacityAllocation.WeightedResult current,
+            double missingHomes,int missingSchools) LocalCatchment(CaptureData snapshot,
+            IReadOnlyList<CoverageRequest.Site> schools,int[] stableCapacities,
+            IReadOnlyDictionary<Entity,double> homes,int maxDistance,CancellationToken token)
+        {
+            var unique=new HashSet<Entity>();
+            var rows=new List<List<Access>>();
+            var weights=new List<double>();
+            double missingHomes=0;
+            int missingSchools=0;
+            foreach(var home in snapshot.Homes.OrderBy(h=>h.Entity.Index).ThenBy(h=>h.Entity.Version))
+            {
+                token.ThrowIfCancellationRequested();
+                if(!homes.TryGetValue(home.Entity,out double weight)||weight<=0||!unique.Add(home.Entity))continue;
+                var a=Accesses(home.Road,home.RoadPosition);
+                if(a.Count==0){missingHomes+=weight;continue;}
+                rows.Add(a);weights.Add(weight);
+            }
+            foreach(var home in homes)if(!unique.Contains(home.Key)&&home.Value>0)missingHomes+=home.Value;
+            var pairs=new List<CapacityAllocation.Pair>();
+            for(int j=0;j<schools.Count;j++)
+            {
+                token.ThrowIfCancellationRequested();
+                var a=Accesses(schools[j].Road,schools[j].Position);
+                if(a.Count==0){missingSchools++;continue;}
+                var distances=graph.ToSchools(a,token);
+                for(int i=0;i<rows.Count;i++)
+                {
+                    if((i&255)==0)token.ThrowIfCancellationRequested();
+                    double d=distances.From(rows[i]);
+                    if(d<maxDistance)pairs.Add(new CapacityAllocation.Pair(i,j,d));
+                }
+            }
+            if(missingSchools>0)return (null,null,missingHomes,missingSchools);
+            var demand=weights.ToArray();
+            return (CapacityAllocation.AllocateWeighted(demand,stableCapacities,pairs,token,maxDistance),
+                CapacityAllocation.AllocateWeighted(demand,schools.Select(s=>s.Capacity).ToArray(),pairs,token,maxDistance),
+                missingHomes,0);
+        }
+
         internal CoverageResult Solve(CaptureData snapshot,CoverageRequest request,CancellationToken token,DemandSnapshot demand=null)
         {
             var answer=new CoverageResult{TotalSchools=request.Total,EligibleSchools=request.Schools.Count,UnknownSchools=request.Unknown,

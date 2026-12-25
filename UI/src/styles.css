@@ -73,7 +73,7 @@
 .ast-optPanel {
     display:flex;flex-direction:column;padding:9rem 11rem;border-radius:7rem;
     background:rgba(12,29,42,.95);border:1rem solid #527d95;color:#edf5fa;
-    box-shadow:0 3rem 8rem rgba(0,0,0,.4);font-size:13rem;
+    box-shadow:0 3rem 8rem rgba(0,0,0,.4);font-size:13rem;overflow-y:auto;
 }
 .ast-optTitle {font-size:15rem;line-height:21rem;color:#a7ddff;margin-bottom:5rem;}
 .ast-optButton {
@@ -83,10 +83,12 @@
 }
 .ast-optButton:hover {background:#357292;border-color:#a6e2ff;}
 .ast-optButton:disabled {opacity:.45;cursor:default;}
-.ast-optActive,.ast-optActive:hover {background:#1e766c;border-color:#a1f4e3;}
+.ast-optActive,.ast-optActive:hover {background:#b83279;border-color:#ffb9dc;color:#fff;}
+.ast-optBlocked,.ast-optBlocked:hover {background:#243747;border-color:#566b79;color:#b3c0ca;}
+.ast-optConfirm,.ast-optConfirm:hover {background:#a24b29;border-color:#ffcc9a;color:#fff;}
 .ast-saveWarning {color:#ff7f8b;font-size:12rem;font-weight:bold;line-height:15rem;margin:4rem 0;white-space:normal;}
 .ast-optStatus {font-size:12rem;line-height:15rem;white-space:normal;margin-top:5rem;color:#b6dbee;}
-.ast-pickable,.ast-optimizationTarget {cursor:none;pointer-events:auto;}
+.ast-pickable,.ast-optimizationTarget {pointer-events:auto;}
 .ast-pickable:hover .ast-labelCard {background:#154759;box-shadow:0 0 6rem #80e5e0;}
 .ast-pickable.ast-compactBadge:hover {background:#154759;border-radius:6rem;}
 .ast-optimizationTarget:hover {border:1rem solid #9af5ed;border-radius:50%;box-sizing:border-box;background:rgba(77,230,211,.08);}
@@ -98,10 +100,8 @@
 .ast-optTooltip strong {font-size:14rem;color:#baf5ec;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .ast-optTooltip .ast-recommended {font-size:24rem;line-height:29rem;font-weight:bold;color:#84f0d9;}
 .ast-optApply {margin-top:5rem;color:#8ceff0;font-weight:bold;}
-/* The arrow artwork has two friendly eyes and a smile. Its rounded tip
- * (x=119/128,y=70/128) coincides with the pointer, not the face centre. */
-.ast-pickerCursor {
-    width:58rem;height:58rem;align-items:center;justify-content:center;
-    transform:translate(-93%,-55%);z-index:5;pointer-events:none;
-}
-.ast-pickerArrow {width:100%;height:100%;pointer-events:none;object-fit:contain;}
+/* Preserve the native pointer; never hide it or follow it with separate art. */
+.ast-optDetail,.ast-optObserved,.ast-optFeedback,.ast-optAttention {font-size:12rem;line-height:15rem;white-space:normal;color:#b6dbee;margin-top:3rem;}
+.ast-optObserved {color:#adc3d2;}
+.ast-optFeedback {font-weight:bold;color:#a5eeff;}
+.ast-optAttention,.ast-optTooltip .ast-noRecommendation {color:#ffdc8a;font-weight:bold;}

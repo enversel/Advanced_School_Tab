@@ -18,16 +18,14 @@ function load(path,resolve){
 }
 const policy=load("../src/policy.ts",require);
 const art=load("../src/school-art.ts",require);
-const cursorArt=load("../src/cursor-art.ts",require);
 const capCopy=load("../src/capacity-text.ts",require);
-let simulateHooks=false,simulateIndividual=false,simulateConfirm=false,simulateHover=null,boolHookIndex=0;
+let simulateHooks=false,simulateIndividual=false,simulateConfirm=false,simulateHover=null,simulateAction=null,boolHookIndex=0;
 const ui=load("../src/index.tsx",id=>{
   if(id==="./policy")return policy;
   if(id==="./school-art")return art;
-  if(id==="./cursor-art")return cursorArt;
   if(id==="./capacity-text")return capCopy;
   if(id==="react")return {...React,
-    useState:initial=>simulateHooks?[typeof initial==="boolean"?(boolHookIndex++===0?simulateIndividual:simulateConfirm):initial===null?simulateHover:initial,()=>{}]:React.useState(initial),
+    useState:initial=>simulateHooks?[typeof initial==="boolean"?(boolHookIndex++===0?simulateIndividual:simulateConfirm):initial===null?simulateHover:typeof initial==="object"&&simulateAction?simulateAction:initial,()=>{}]:React.useState(initial),
     useRef:initial=>simulateHooks?{current:initial}:React.useRef(initial),
     useEffect:(fn,deps)=>{if(!simulateHooks)React.useEffect(fn,deps);}};
 
@@ -159,7 +157,7 @@ test("education optimization panel, localized warning, manual actions and placem
   prepCapacity({mode:3,tier:1});
   html=render(HUD);
   assert.doesNotMatch(html,/ast-capacityButton/);
-  assert.match(html,/class="ast-optButton" disabled=""/);
+  assert.match(html,/class="ast-optButton ast-optBlocked" disabled=""/);
   assert.match(html,/Finish placing before changing capacity/);
   values.EducationActive=false;
   assert.doesNotMatch(render(HUD),/ast-optPanel/);
@@ -216,8 +214,8 @@ test("individual mode routes only recommended real school id, no full-screen blo
     const root=nodes.find(n=>String(n.props.className).startsWith("ast-worldLabels"));
     assert.equal(root.props.style.pointerEvents,"none");
     assert.ok(target);assert.equal(target.props.style.pointerEvents,"auto");
-    assert.ok(nodes.some(n=>n.props.className==="ast-pickerCursor"));
-    assert.ok(nodes.some(n=>n.props.className==="ast-pickerArrow"&&n.props.src.startsWith("data:image/png;base64,")));
+    assert.ok(!nodes.some(n=>/ast-pickerCursor|ast-pickerArrow/.test(n.props.className||"")));
+    assert.ok(nodes.some(n=>n.props.className==="ast-optButton ast-optActive"&&n.props.children==="Hover over a school"));
     assert.ok(nodes.some(n=>n.props.className==="ast-recommended"&&n.props.children==="1,750"));
     assert.ok(nodes.some(n=>n.props.role==="tooltip"));
     assert.equal(nodes.some(n=>n.props.className==="ast-capacityButton"),false);
@@ -233,7 +231,7 @@ test("all 10 supported locales provide every capacity UI item",()=>{
 test("immature partial estimates permit individual selection but not bulk change",()=>{
   prepCapacity({optimizationReady:false,optimizationStatus:"partial",optimizationCount:1,optimizationExpected:3});
   const html=render(HUD);
-  assert.match(html,/class="ast-optButton" disabled="">Optimize all school capacities/);
+  assert.match(html,/class="ast-optButton ast-optBlocked" aria-disabled="true"[^>]*>Optimize all school capacities/);
   assert.match(html,/aria-pressed="false">Optimize individual school/);
   assert.match(html,/1 \/ 3 schools estimated/);
 });
@@ -241,6 +239,108 @@ test("immature partial estimates permit individual selection but not bulk change
 test("mature partial estimates allow confirmed bulk on usable subset",()=>{
   prepCapacity({optimizationReady:true,optimizationStatus:"partial",optimizationCount:1,optimizationExpected:3});
   const html=render(HUD);
-  assert.match(html,/class="ast-optButton">Optimize all school capacities/);
+  assert.match(html,/class="ast-optButton" aria-disabled="false">Optimize all school capacities/);
   assert.match(html,/1 \/ 3 schools estimated/);
+});
+
+test("waiting or paused education view remains inspectable even with no recommendation",()=>{
+  prepCapacity({optimizationReady:false,optimizationStatus:"partial",optimizationCount:0,optimizationExpected:43,optimizationObserved:0,optimizationPaused:true},
+    [{...sampleSchool,recommendedCapacity:null,optimizationReason:"missingRoad",eligibleDemand:1500,unservedDemand:33,confirmedDemand:12}]);
+  let html=render(HUD);
+  assert.match(html,/Demand can be estimated even while paused/);
+  assert.match(html,/Observed school seekers: 0/);
+  assert.match(html,/Bulk apply not ready/);
+  assert.match(html,/aria-pressed="false">Optimize individual school/);
+  translations["AdvancedSchoolTab.LocaleId"]="ko-KR";
+  simulateHooks=true;simulateIndividual=true;simulateHover="113:4";
+  try {
+    const nodes=inspectTree(React.createElement(HUD));
+    const target=nodes.find(n=>n.props.className==="ast-schoolBadge ast-pickable");
+    assert.ok(target&&target.props.style.pointerEvents==="auto");
+    assert.equal(target.props.onClick,undefined,"no apply handler on unavailable school");
+    assert.equal(target.props.role,undefined);
+    assert.ok(nodes.some(n=>n.props.className==="ast-optButton ast-optActive"&&n.props.children==="학교에 마우스를 올려주세요"));
+    assert.ok(nodes.some(n=>n.props.role==="tooltip"));
+    assert.ok(nodes.some(n=>n.props.className==="ast-noRecommendation"));
+    assert.ok(nodes.some(n=>n.props.className==="ast-optDetail"&&n.props.children==="학교 또는 거주지 도로 연결 정보 없음"));
+    assert.ok(nodes.some(n=>n.props.className==="ast-optAttention"&&n.props.children==="정원은 변경되지 않습니다."));
+    assert.ok(nodes.some(n=>n.props.children==="예상 지역 통학 수요: 1,500명"));
+    assert.ok(nodes.some(n=>n.props.children==="예상 정원 부족: 33명"));
+    assert.ok(nodes.some(n=>n.props.children==="관측된 입학 탐색자: 12명"));
+    assert.ok(!nodes.some(n=>/ast-pickerCursor|ast-pickerArrow/.test(n.props.className||"")));
+    assert.equal(triggers.length,0);
+  }finally{simulateHooks=false;simulateIndividual=false;simulateHover=null;}
+});
+test("backend feedback distinguishes applied, unchanged, stale, rejection and failure",()=>{
+  const cases=[["applied",/Applied to 2 schools/],["unchanged",/Already at the recommended capacity/],
+    ["stale",/Estimate changed/],["rejected",/Change rejected/],["failed",/Could not apply/],["unavailable",/Recommendation unavailable · No capacity change will be made/]];
+  for(const [status,pattern] of cases){
+    prepCapacity({optimizationAction:status,optimizationApplied:2,optimizationActionSerial:8});
+    const html=render(HUD);assert.match(html,/class="ast-optFeedback" role="status"/);assert.match(html,pattern);
+  }
+});
+test("pending action and timeout give explicit feedback; pending skips second trigger",()=>{
+  prepCapacity({optimizationActionSerial:5});
+  simulateHooks=true;simulateAction={pendingSerial:5,blocked:false,timedOut:false};
+  try{
+    let nodes=inspectTree(React.createElement(HUD));
+    const all=nodes.find(n=>n.type==="button"&&n.props.children==="Optimize all school capacities");
+    assert.equal(all.props.disabled,true);all.props.onClick(event());assert.equal(triggers.length,0);
+    assert.ok(!nodes.some(n=>n.props.className==="ast-capacityButton"),"manual mutations suspended during pending optimization");
+    assert.ok(nodes.some(n=>n.props.className==="ast-optFeedback"&&n.props.children==="Applying…"));
+    simulateAction={pendingSerial:null,blocked:false,timedOut:true};
+    nodes=inspectTree(React.createElement(HUD));
+    assert.ok(nodes.some(n=>n.props.className==="ast-optFeedback"&&n.props.children==="No response yet. Recheck the game status."));
+  }finally{simulateHooks=false;simulateAction=null;}
+});
+
+test("zero observed actual seekers never blocks a complete model result",()=>{
+  prepCapacity({optimizationReady:true,optimizationStatus:"ready",optimizationObserved:0,optimizationPaused:true});
+  const html=render(HUD);
+  assert.match(html,/aria-disabled="false">Optimize all school capacities/);
+  assert.match(html,/Observed school seekers: 0/);
+  assert.doesNotMatch(html,/No admission demand observed yet|Bulk apply not ready/);
+});
+
+test("estimated citywide demand and distance-limit gaps appear only with computed routes",()=>{
+  for(const optimizationStatus of ["ready","partial"]){
+    prepCapacity({optimizationStatus,optimizationDemand:12345,optimizationUnreachable:0,optimizationObserved:7});
+    const html=render(HUD);
+    assert.match(html,/Estimated total student demand: 12,345/);
+    assert.match(html,/No school within distance limit: 0/);
+    assert.match(html,/Observed school seekers: 7/);
+  }
+  for(const optimizationStatus of ["working","unavailable"]){
+    prepCapacity({optimizationStatus,optimizationDemand:12345,optimizationUnreachable:27});
+    assert.doesNotMatch(render(HUD),/Estimated total student demand|No school within distance limit/);
+  }
+  prepCapacity({optimizationStatus:"partial",optimizationDemand:null,optimizationUnreachable:-1});
+  assert.doesNotMatch(render(HUD),/Estimated total student demand|No school within distance limit/);
+  prepCapacity({optimizationStatus:"ready",mode:3,optimizationDemand:12345,optimizationUnreachable:27});
+  assert.doesNotMatch(render(HUD),/Estimated total student demand|No school within distance limit/);
+  prepCapacity({optimizationStatus:"partial",optimizationDemand:12345,optimizationUnreachable:27});
+  translations["AdvancedSchoolTab.LocaleId"]="ko-KR";
+  const html=render(HUD);
+  assert.match(html,/예상 전체 통학 수요: 12,345명/);
+  assert.match(html,/거리 한계 내 학교 없음: 27명/);
+});
+
+test("informational planner estimate is visible but cannot trigger; safe lower bound remains actionable",()=>{
+  simulateHooks=true;simulateIndividual=true;simulateHover="113:4";
+  try{
+    prepCapacity({optimizationStatus:"partial"},[{...sampleSchool,recommendedCapacity:null,estimatedCapacity:2300,optimizationReason:"unknown-origin"}]);
+    let nodes=inspectTree(React.createElement(HUD));
+    let target=nodes.find(n=>n.props.className==="ast-schoolBadge ast-pickable");
+    assert.equal(target.props.onClick,undefined);
+    assert.ok(nodes.some(n=>n.props.className==="ast-noRecommendation"&&n.props.children==="2,300"));
+    assert.ok(nodes.some(n=>n.props.className==="ast-optAttention"&&n.props.children==="No capacity change will be made."));
+    assert.equal(triggers.length,0);
+    prepCapacity({optimizationStatus:"partial"},[{...sampleSchool,recommendedCapacity:1750,estimatedCapacity:2300,optimizationReason:"incomplete"}]);
+    nodes=inspectTree(React.createElement(HUD));
+    target=nodes.find(n=>n.props.className==="ast-schoolBadge ast-pickable");
+    assert.ok(nodes.some(n=>n.props.className==="ast-recommended"&&n.props.children==="1,750"));
+    assert.ok(nodes.some(n=>n.props.children==="Some student origins or data unknown · minimum identified demand"));
+    target.props.onClick(event());
+    assert.deepEqual(triggers,[["AdvancedSchoolTab","OptimizeSchool","113:4|1750"]]);
+  }finally{simulateHooks=false;simulateIndividual=false;simulateHover=null;}
 });

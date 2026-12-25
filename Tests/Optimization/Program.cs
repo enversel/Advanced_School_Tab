@@ -46,9 +46,17 @@ static class Program
         var cutoff=graph.NearestDemand(capture,sites,demand,250,CancellationToken.None,
             out missing,out missingSchools,out unreachable);
         Check(cutoff[E(51)]==2&&!cutoff.ContainsKey(E(52))&&unreachable==13,"distance limit excludes farther school");
+        var weighted=graph.NearestWeightedDemand(capture,sites,new Dictionary<Entity,double>{{E(10),.5},{E(20),.35},{E(30),1.25}},
+            4000,CancellationToken.None,out double weightedMissing,out int weightedSchools,out double weightedUnreachable);
+        Check(weighted[E(51)]==.5&&weighted[E(52)]==.35&&weightedMissing==0&&weightedSchools==0&&weightedUnreachable==1.25,"weighted candidates preserve fractions and deduplicate homes");
+        var catchment=graph.LocalCatchment(capture,sites,new[]{2,4},
+            new Dictionary<Entity,double>{{E(10),2},{E(20),3.5},{E(30),8},{E(40),1}},
+            4000,CancellationToken.None);
+        Check(catchment.missingHomes==1&&catchment.missingSchools==0,"catchment missing access distinguished from no route");
+        Check(catchment.planned.Assigned[0]==2&&catchment.planned.Assigned[1]==3.5&&catchment.planned.Unreachable==8,"local demand stable slots and no out-of-range attribution");
         // Construct the live observer against test shapes only: this exercises
         // compilation of the actual adapter without asserting SDK compatibility.
-        using(var optimizer=new CapacityOptimizer(default,default,default,default,default))
+        using(var optimizer=new CapacityOptimizer(default,default,default,default,default,default,default,default,default))
         {
             Check(!optimizer.Ready&&!optimizer.CanApplyBulk&&optimizer.Status=="unavailable"&&
                 optimizer.Recommended.Count==0,"cold observer has no estimates");
@@ -77,6 +85,29 @@ static class Program
         Check(!CapacityOptimization.CanRecommend(100,1500,0,false,out _),"incomplete observations never shrink");
         Check(CapacityOptimization.CanRecommend(100,1500,0,true,out var shrink)&&shrink==250,"mature observations can shrink");
         Check(CapacityOptimization.CanRecommend(1000,1000,200,false,out var growth)&&growth==1400,"observed increase allowed");
+        Equal(2,CapacityOptimization.CountExpected(1.6),"ceil aggregate once");
+        Equal(1,CapacityOptimization.CountExpected(1.00000001),"ignore floating point noise");
+        Equal(0,CapacityOptimization.CountExpected(0),"verified zero stays zero");
+        Check(Math.Abs(CapacityOptimization.CollegeWeight(.2,.5)-.4)<1e-9,"higher education mutually exclusive");
+        Check(CapacityOptimization.CollegeWeight(1,.5)==0,"university preference prevents duplicate candidates");
+        Equal(300,CapacityOptimization.EstimatedUnserved(1500,1600,400),"only candidates beyond free seats unserved");
+        Equal(0,CapacityOptimization.EstimatedUnserved(1500,2600,400),"current free seats absorb demand");
+        Equal(2200,CapacityOptimization.Recommend(1531,380),"recommendation independent of current capacity");
+        Equal(1800,CapacityOptimization.RecommendLocal(1583,1600),"headroom based on local demand not manual capacity");
+        Equal(1600,CapacityOptimization.RecommendLocal(1583,900),"actual current enrolled floor, not additional demand");
+        Equal(null,CapacityOptimization.RecommendLocal(10001,1000),"oversized current enrollment unsafe");
+        var closest=new[]{new CapacityAllocation.Pair(0,0,100),new CapacityAllocation.Pair(1,0,200),
+            new CapacityAllocation.Pair(0,1,300),new CapacityAllocation.Pair(1,1,500)};
+        var demandLocal=new[]{3d,5d,4d};
+        var plan=CapacityAllocation.AllocateWeighted(demandLocal,new[]{4,2},closest);
+        Check(plan.Assigned[0]==4&&plan.Assigned[1]==2&&plan.ShortageByNearest[0]==2&&plan.Unreachable==4,
+            "shortfall apportioned to nearest only after exhausting local alternative seats");
+        var red=CapacityAllocation.Shortages(new[]{3,5,4},new[]{4,2},closest);
+        Check(!red[0]&&red[1]&&!red[2],"weighted residual agrees with red borders on actual integral residents");
+        var fixedPlan=CapacityAllocation.AllocateWeighted(demandLocal,new[]{4,2},closest);
+        var resized=CapacityAllocation.AllocateWeighted(demandLocal,new[]{8,8},closest);
+        Check(plan.Assigned.SequenceEqual(fixedPlan.Assigned)&&plan.ShortageByNearest.SequenceEqual(fixedPlan.ShortageByNearest)&&
+            resized.ShortageByNearest.Sum()==0,"same original capacities yield idempotent target while live shortages respond");
         Check(CapacityOptimization.ValidDistance(3999,4000),"within route limit");
         Check(!CapacityOptimization.ValidDistance(4000,4000),"exact cutoff excluded");
         Check(!CapacityOptimization.ValidDistance(double.PositiveInfinity,4000),"unreachable excluded");

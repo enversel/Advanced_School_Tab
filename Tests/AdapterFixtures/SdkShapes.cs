@@ -50,7 +50,7 @@ namespace Unity.Entities
         public T GetComponentData<T>(Entity e)=>throw new NotSupportedException();
         public List<T> GetBuffer<T>(Entity e,bool b)=>throw new NotSupportedException();
     }
-    public struct EntityQuery {public Unity.Collections.NativeArray<Entity> ToEntityArray(Unity.Collections.Allocator a)=>default;}
+    public struct EntityQuery {public Unity.Collections.NativeArray<Entity> ToEntityArray(Unity.Collections.Allocator a)=>default; public int CalculateEntityCount()=>0;public T GetSingleton<T>()=>default;}
 }
 namespace Game.Common{public struct Owner{}public struct Deleted{}}
 namespace Game.Tools{public struct Temp{}}
@@ -91,7 +91,7 @@ namespace Game.Objects{public struct Transform{public Unity.Mathematics.float3 m
 namespace AdvancedSchoolTab
 {
     internal sealed class SchoolRow{
-        internal Unity.Entities.Entity Entity,Road;internal Core.SchoolTier Tier;internal float RoadPosition;internal int? Students,Capacity;
+        internal Unity.Entities.Entity Entity,Road;internal Core.SchoolTier Tier;internal float RoadPosition;internal int? Students,Capacity,BaseCapacity;
     }
     internal sealed class HomeRow{
         internal Unity.Entities.Entity Entity,Road;internal float RoadPosition,MarkerHeight;internal Unity.Mathematics.float3 Position;

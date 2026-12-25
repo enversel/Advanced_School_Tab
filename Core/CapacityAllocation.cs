@@ -86,6 +86,57 @@ namespace AdvancedSchoolTab.Core
             return reachable;
         }
 
+        public sealed class WeightedResult
+        {
+            public readonly double[] Assigned;
+            public readonly double[] ShortageByNearest;
+            public double Unreachable;
+            internal WeightedResult(int count){Assigned=new double[count];ShortageByNearest=new double[count];}
+        }
+
+        // Same closest-first order, cutoff and tie breaks as the red outline simulation.
+        // Fractional expected demand remains fractional until the UI/recommendation.
+        public static WeightedResult AllocateWeighted(double[] demand,int[] capacities,
+            IReadOnlyList<Pair> pairs,CancellationToken token=default,int maxRoadDistance=4000)
+        {
+            if(demand==null||capacities==null||pairs==null)throw new ArgumentNullException();
+            token.ThrowIfCancellationRequested();
+            int cutoff=SchoolPolicy.ClampRoadDistance(maxRoadDistance);
+            var result=new WeightedResult(capacities.Length);
+            var left=(double[])demand.Clone();
+            var seats=Array.ConvertAll(capacities,x=>(double)Math.Max(0,x));
+            var nearest=new int[left.Length];for(int i=0;i<nearest.Length;i++)nearest[i]=-1;
+            var candidates=new List<Pair>(pairs.Count);
+            for(int i=0;i<pairs.Count;i++)
+            {
+                if((i&1023)==0)token.ThrowIfCancellationRequested();
+                var p=pairs[i];
+                if((uint)p.HomeIndex>=(uint)left.Length||(uint)p.SchoolIndex>=(uint)seats.Length||
+                    left[p.HomeIndex]<=0||capacities[p.SchoolIndex]<0||
+                    double.IsNaN(p.Distance)||double.IsInfinity(p.Distance)||p.Distance<0||p.Distance>=cutoff)continue;
+                candidates.Add(p);
+            }
+            candidates.Sort(Compare);
+            token.ThrowIfCancellationRequested();
+            for(int i=0;i<candidates.Count;i++)
+            {
+                if((i&1023)==0)token.ThrowIfCancellationRequested();
+                var p=candidates[i];
+                if(nearest[p.HomeIndex]<0)nearest[p.HomeIndex]=p.SchoolIndex;
+                double assigned=Math.Min(left[p.HomeIndex],seats[p.SchoolIndex]);
+                left[p.HomeIndex]-=assigned;seats[p.SchoolIndex]-=assigned;
+                result.Assigned[p.SchoolIndex]+=assigned;
+            }
+            for(int i=0;i<left.Length;i++)
+            {
+                if((i&1023)==0)token.ThrowIfCancellationRequested();
+                if(left[i]<=0)continue;
+                if(nearest[i]<0)result.Unreachable+=left[i];
+                else result.ShortageByNearest[nearest[i]]+=left[i];
+            }
+            return result;
+        }
+
         private static int Compare(Pair x, Pair y)
         {
             int byDistance = x.Distance.CompareTo(y.Distance);

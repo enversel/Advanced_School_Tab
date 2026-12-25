@@ -1,10 +1,12 @@
 export type Label = { id:string; name?:string|null; tier:number; students:number|null; capacity:number|null;
-  ratio:number|null; x:number; y:number; selected:boolean; count?:number; recommendedCapacity?:number|null; baseCapacity?:number|null;
-  upkeepPercent?:number|null; capacityEditable?:boolean; groundX?:number|null; groundY?:number|null };
+  ratio:number|null; x:number; y:number; selected:boolean; count?:number; recommendedCapacity?:number|null; estimatedCapacity?:number|null; baseCapacity?:number|null;
+  upkeepPercent?:number|null; capacityEditable?:boolean; groundX?:number|null; groundY?:number|null; optimizationReason?:string|null; eligibleDemand?:number|null; unservedDemand?:number|null; confirmedDemand?:number|null };
 export type Hud = { mode?:number; tier?:number; threshold?:number; state?:number; eligible?:number;
   total?:number; missing?:number; unreachable?:number; students?:number; unknownHomes?:number;
   education?:boolean; panelConnected?:boolean; selectedName?:string|null; preview?:number; capacityReady?:boolean; missingDemand?:number; maxDistance?:number;
-  optimizationReady?:boolean; optimizationStatus?:string; optimizationCount?:number; optimizationExpected?:number };
+  optimizationReady?:boolean; optimizationStatus?:string; optimizationCount?:number; optimizationExpected?:number;
+  optimizationPaused?:boolean; optimizationObserved?:number; optimizationDemand?:number|null; optimizationUnreachable?:number|null; optimizationMessage?:string|null;
+  optimizationAction?:string|null; optimizationApplied?:number; optimizationActionSerial?:number };
 export const filterBits = [1,2,4] as const;
 export function toggle(mask:number,bit:number):number { return (mask^bit)&7; }
 export function parse<T>(value:string, fallback:T):T {
@@ -37,12 +39,15 @@ export function labelText(students:number|null, capacity:number|null,locale="en-
 }
 
 export const badgeWidth=168, editableBadgeWidth=194, badgeHeight=64, compactSize=30, barWidth=32, barHeight=8;
-export const optimizationWidth=296, optimizationHeight=214;
+export const optimizationWidth=296, optimizationHeight=336;
 export const minCapacity=250,maxCapacity=10000,capacityStep=100;
 // The backend must independently re-check id index+version, mode, capacity,
 // and recommendation at trigger dispatch. Never send a synthetic cluster id.
+export function inspectableSchool(l:Label):boolean {
+  return (l.count??1)===1 && /^\d+:\d+$/.test(l.id);
+}
 export function editableSchool(l:Label):boolean {
-  return l.capacityEditable===true && (l.count??1)===1 && /^\d+:\d+$/.test(l.id) &&
+  return l.capacityEditable===true && inspectableSchool(l) &&
     typeof l.capacity==="number"&&Number.isInteger(l.capacity)&&l.capacity>=0;
 }
 export function adjustmentPayload(l:Label,direction:-1|1):string|null {
@@ -50,12 +55,16 @@ export function adjustmentPayload(l:Label,direction:-1|1):string|null {
   if(direction<0&&l.capacity!<=minCapacity||direction>0&&l.capacity!>=maxCapacity)return null;
   return l.id+"|"+(direction>0?"+1":"-1");
 }
-export function canOptimizeSchool(l:Label):boolean {
-  return editableSchool(l)&&typeof l.recommendedCapacity==="number"&&
+export function hasRecommendation(l:Label):boolean {
+  return inspectableSchool(l)&&typeof l.recommendedCapacity==="number"&&
     Number.isInteger(l.recommendedCapacity)&&l.recommendedCapacity>=minCapacity&&l.recommendedCapacity<=maxCapacity;
 }
+export function canOptimizeSchool(l:Label):boolean {
+  return editableSchool(l)&&hasRecommendation(l)&&typeof l.students==="number"&&
+    Number.isInteger(l.students)&&l.students>=0&&l.recommendedCapacity!>=l.students;
+}
 export function capacityCostPercent(l:Label):number|null {
-  return canOptimizeSchool(l)&&typeof l.baseCapacity==="number"&&Number.isFinite(l.baseCapacity)&&l.baseCapacity>0
+  return hasRecommendation(l)&&typeof l.baseCapacity==="number"&&Number.isFinite(l.baseCapacity)&&l.baseCapacity>0
     ?Math.round(l.recommendedCapacity!/l.baseCapacity*100):null;
 }
 // Text measurement shared by the map placement and rendered card. Do not use
@@ -236,7 +245,7 @@ export type OptimizationTarget={label:Label;rect:Rect};
 export function layoutOptimizationTargets(placed:PlacedLabel[],width:number,height:number,rem:number,panelRight=0):OptimizationTarget[]{
   const {w,h,scale,protectedRects}=metrics(width,height,rem,true,false,panelRight,true);
   const r=20*scale;
-  const candidates=placed.filter(p=>canOptimizeSchool(p.label)).map(p=>{
+  const candidates=placed.filter(p=>inspectableSchool(p.label)).map(p=>{
     const ax=p.anchorX*w,ay=p.anchorY*h;
     // Optional ground projection broadens the rooftop patch toward the actual
     // school when closely zoomed. Limit its extent and reject conflicts below.

@@ -8,6 +8,10 @@ using Game.Buildings;
 using Game.Citizens;
 using Game.Common;
 using Game.Tools;
+using Game.Prefabs;
+using Game.Simulation;
+using Game.City;
+using Game.Agents;
 using Unity.Collections;
 using Unity.Entities;
 using AdvancedSchoolTab.Core;
@@ -17,26 +21,21 @@ using PropertyRenter = Game.Buildings.PropertyRenter;
 namespace AdvancedSchoolTab
 {
     /// <summary>
-    /// A read-only observation of real, outstanding school seekers and a deterministic
+    /// A read-only snapshot of native eligibility and confirmed active school seekers with a deterministic
     /// nearest-school recommendation. No citizen, school, or game capacity is written.
-    /// Existing enrolled pupils remain assigned; only additional demand is allocated.
+    /// Enrollment is not mutated. Local planning routes each enrolled resident and expected applicant once.
     /// </summary>
     internal sealed class CapacityOptimizer : IDisposable
     {
-        // Observe at least a native application cycle before permitting decreases.
-        // Retain failed/unresolved searches for a bounded simulation-frame window,
-        // rather than expiring evidence as wall-clock time passes in a paused game.
-        internal const uint WarmupFrames = 8192, RetainFrames = 20000;
-        private const int MaxSightings = 200000;
         private readonly EntityManager em;
-        private readonly EntityQuery edges, nodes, homes, seekers;
-        private readonly Dictionary<Entity,Sighting> sightings = new Dictionary<Entity,Sighting>();
+        private readonly EntityQuery edges, nodes, homes, citizens, education, time;
+        private readonly CitySystem city;
         private NativeArray<Entity> scan;
-        private int scanIndex, aggregateIndex, scanUnknown, completedScans;
-        private bool observing, aggregating, overflow;
-        private Entity[] aggregateKeys;
+        private int scanIndex, scanUnknown;
+        private bool observing;
         private DemandData buildingDemand, demand;
-        private uint? firstFrame;
+        private EducationParameterData parameters;
+        private int currentDay;
         private double nextObservation;
         private bool showing, faulted;
         private NetworkCapture capture;
@@ -57,34 +56,44 @@ namespace AdvancedSchoolTab
         // the provably usable subset, never assume the missing data is zero.
         internal bool CanApplyBulk => (Ready || (Status=="partial"&&outcome?.Basis?.Complete==true))&&Recommended.Count>0;
         internal IReadOnlyDictionary<Entity,int> Recommended => outcome?.Recommendations ?? Empty;
-        internal int Expected => demand?.Total ?? 0;
+        internal IReadOnlyDictionary<Entity,int> EstimatedCapacity => outcome?.Estimates ?? Empty;
+        internal IReadOnlyDictionary<Entity,int> EligibleDemand => outcome?.Eligible ?? Empty;
+        internal IReadOnlyDictionary<Entity,int> UnservedDemand => outcome?.Unserved ?? Empty;
+        internal IReadOnlyDictionary<Entity,int> ConfirmedDemand => outcome?.Confirmed ?? Empty;
+        private static readonly IReadOnlyDictionary<Entity,string> EmptyReasons=new Dictionary<Entity,string>();
+        internal IReadOnlyDictionary<Entity,string> UnavailableReason => outcome?.Reasons ?? EmptyReasons;
+        // Citywide weighted additional (non-enrolled) demand, including active seekers.
+        internal int Expected => CapacityOptimization.CountExpected(demand?.Total ?? 0);
+        internal int? TotalDemand => outcome==null? (int?)null:
+            CapacityOptimization.CountExpected(outcome.Basis.Total+outcome.Basis.ExistingByTier.Sum());
+        internal int? UnreachableDemand => outcome?.Unreachable;
+        internal int ObservedSeekers => demand?.ConfirmedCount ?? 0;
 
         internal CapacityOptimizer(EntityManager em, EntityQuery edges, EntityQuery nodes,
-            EntityQuery homes, EntityQuery seekers)
-        {this.em=em;this.edges=edges;this.nodes=nodes;this.homes=homes;this.seekers=seekers;}
-
-        private sealed class Sighting
-        {
-            internal SchoolTier Tier;
-            internal Entity Home;
-            internal uint? LastFrame;
-            internal int LastScan;
-        }
+            EntityQuery homes, EntityQuery seekers, EntityQuery citizens,
+            EntityQuery education, EntityQuery time, CitySystem city)
+        {this.em=em;this.edges=edges;this.nodes=nodes;this.homes=homes;
+            this.citizens=citizens;this.education=education;this.time=time;this.city=city;}
 
         private sealed class DemandData
         {
-            internal readonly Dictionary<Entity,int>[] Homes = new Dictionary<Entity,int>[5];
-            internal readonly int[] UnknownHomes=new int[5];
-            internal int UnknownTier,Total;
+            internal readonly Dictionary<Entity,double>[] Homes = new Dictionary<Entity,double>[5];
+            internal readonly Dictionary<Entity,int>[] Confirmed = new Dictionary<Entity,int>[5];
+            internal readonly double[] UnknownHomes=new double[5], ExpectedByTier=new double[5];
+            internal readonly int[] ExistingByTier=new int[5];
+            internal int UnknownTier,ConfirmedCount;
+            internal double Total;
             internal bool Complete;
             internal DemandData()
-            {for(int i=1;i<=4;i++)Homes[i]=new Dictionary<Entity,int>();}
-            internal void Add(SchoolTier tier,Entity home)
+            {for(int i=1;i<=4;i++){Homes[i]=new Dictionary<Entity,double>();Confirmed[i]=new Dictionary<Entity,int>();}}
+            internal void Add(int level,Entity home,double weight,bool confirmed,bool enrolled=false)
             {
-                int i=(int)tier;
-                Total++;
-                if(home==Entity.Null){UnknownHomes[i]++;return;}
-                Homes[i].TryGetValue(home,out int n);Homes[i][home]=n+1;
+                if(level<1||level>4||weight<=0)return;
+                if(!enrolled){Total+=weight;ExpectedByTier[level]+=weight;}
+                if(confirmed)ConfirmedCount++;
+                if(home==Entity.Null){UnknownHomes[level]+=weight;return;}
+                Homes[level].TryGetValue(home,out double n);Homes[level][home]=n+weight;
+                if(confirmed){Confirmed[level].TryGetValue(home,out int c);Confirmed[level][home]=c+1;}
             }
         }
         private readonly struct Site
@@ -92,15 +101,17 @@ namespace AdvancedSchoolTab
             internal readonly Entity Entity,Road;
             internal readonly SchoolTier Tier;
             internal readonly float Position;
-            internal readonly int? Enrolled,Capacity;
+            internal readonly int? Enrolled,Capacity,Baseline;
             internal Site(SchoolRow row)
             {Entity=row.Entity;Road=row.Road;Tier=row.Tier;Position=row.RoadPosition;
-                Enrolled=row.Students;Capacity=row.Capacity;}
+                Enrolled=row.Students;Capacity=row.Capacity;Baseline=row.BaseCapacity;}
         }
 
         private sealed class Outcome
         {
-            internal readonly Dictionary<Entity,int> Recommendations=new Dictionary<Entity,int>();
+            internal readonly Dictionary<Entity,int> Recommendations=new Dictionary<Entity,int>(),Estimates=new Dictionary<Entity,int>();
+            internal readonly Dictionary<Entity,int> Eligible=new Dictionary<Entity,int>(), Unserved=new Dictionary<Entity,int>(), Confirmed=new Dictionary<Entity,int>();
+            internal readonly Dictionary<Entity,string> Reasons=new Dictionary<Entity,string>();
             internal string State;
             internal int Unreachable,UnknownHomes,UnknownSchools,Skipped;
             internal LaneNetwork Graph;
@@ -110,87 +121,93 @@ namespace AdvancedSchoolTab
         private bool Valid(Entity e)=>e!=Entity.Null&&em.Exists(e)&&
             !em.HasComponent<Deleted>(e)&&!em.HasComponent<Temp>(e);
 
-        private bool TryHome(Entity citizen,out Entity home)
+        private bool TryResident(Entity citizen,out Entity home)
         {
             home=Entity.Null;
             if(!em.HasComponent<HouseholdMember>(citizen))return false;
             var household=em.GetComponentData<HouseholdMember>(citizen).m_Household;
-            if(!Valid(household)||!em.HasComponent<PropertyRenter>(household))return false;
+            if(!Valid(household)||!em.HasComponent<Household>(household)||
+                em.HasComponent<MovingAway>(household)||!em.HasComponent<PropertyRenter>(household))return false;
+            var flags=em.GetComponentData<Household>(household).m_Flags;
+            if((flags&HouseholdFlags.MovedIn)==0||(flags&HouseholdFlags.Tourist)!=0)return false;
             var property=em.GetComponentData<PropertyRenter>(household).m_Property;
-            if(!Valid(property)||!em.HasComponent<ResidentialProperty>(property)||
-                !em.HasComponent<Building>(property))return false;
-            home=property;return true;
+            if(Valid(property)&&em.HasComponent<ResidentialProperty>(property)&&em.HasComponent<Building>(property))
+                home=property;
+            return true;
         }
 
-        private void Observe(Entity citizen,uint? frame)
+        private void Observe(Entity entity)
         {
-            if(!Valid(citizen))return;
-            if(em.HasComponent<CitizenStudent>(citizen)){sightings.Remove(citizen);return;}
-            if(!em.HasComponent<HasSchoolSeeker>(citizen))return;
-            var seeker=em.GetComponentData<HasSchoolSeeker>(citizen).m_Seeker;
-            if(!Valid(seeker)||!em.HasComponent<SchoolSeeker>(seeker))
-            {sightings.Remove(citizen);scanUnknown++;return;}
-            var tier=SchoolPolicy.Tier(em.GetComponentData<SchoolSeeker>(seeker).m_Level);
-            if(tier==SchoolTier.None){sightings.Remove(citizen);scanUnknown++;return;}
-            if(!sightings.TryGetValue(citizen,out var sighting))
+            if(!Valid(entity)||!em.HasComponent<Citizen>(entity)||!TryResident(entity,out Entity home))return;
+            if(em.HasComponent<HealthProblem>(entity)&&CitizenUtils.IsDead(em.GetComponentData<HealthProblem>(entity)))return;
+            if(em.HasComponent<CitizenStudent>(entity))
             {
-                if(sightings.Count>=MaxSightings){overflow=true;return;}
-                sightings[citizen]=sighting=new Sighting();
+                int level=em.GetComponentData<CitizenStudent>(entity).m_Level;
+                if(level>=1&&level<=4){buildingDemand.ExistingByTier[level]++;buildingDemand.Add(level,home,1,false,true);}
+                return; // enrolled residents are allocated locally once, not counted as new applicants
             }
-            sighting.Tier=tier;sighting.LastFrame=frame;sighting.LastScan=completedScans;
-            TryHome(citizen,out sighting.Home);
-        }
-
-        private bool Recent(Sighting sighting,uint? frame)
-            => sighting.LastScan==completedScans || (frame.HasValue&&sighting.LastFrame.HasValue&&
-                unchecked(frame.Value-sighting.LastFrame.Value)<=RetainFrames);
-
-        private void Aggregate(Entity citizen,uint? frame)
-        {
-            if(!sightings.TryGetValue(citizen,out var sighting))return;
-            // A known citizen is counted no more than once, under their latest tier.
-            // Enrollment at any school supersedes the old observed unmet demand.
-            if(!Valid(citizen)||em.HasComponent<CitizenStudent>(citizen)||!Recent(sighting,frame))
-            {sightings.Remove(citizen);return;}
-            // A residence can change during the observation window. Never keep a
-            // stale address, and do not invent a location for homeless households.
-            TryHome(citizen,out sighting.Home);
-            buildingDemand.Add(sighting.Tier,sighting.Home);
+            if(em.HasComponent<HasSchoolSeeker>(entity))
+            {
+                var seeker=em.GetComponentData<HasSchoolSeeker>(entity).m_Seeker;
+                if(!Valid(seeker)||!em.HasComponent<SchoolSeeker>(seeker))
+                {scanUnknown++;return;}
+                int level=em.GetComponentData<SchoolSeeker>(seeker).m_Level;
+                if(level<1||level>4){scanUnknown++;return;}
+                buildingDemand.Add(level,home,1,true);
+                return; // confirmed applicant substitutes (never adds to) expectation
+            }
+            var citizen=em.GetComponentData<Citizen>(entity);
+            var age=citizen.GetAge();
+            int educated=citizen.GetEducationLevel();
+            if((int)age==0)
+            {
+                if(currentDay-citizen.m_BirthDay>=10)buildingDemand.Add(1,home,1,false);
+                return;
+            }
+            if((educated!=1||(int)age>2)&&(educated!=2||citizen.GetFailedEducationCount()>=3))return;
+            var random=citizen.GetPseudoRandom(CitizenPseudoRandom.StudyWillingness);
+            float willingness=random.NextFloat();
+            bool worker=em.HasComponent<Worker>(entity);
+            var modifiers=em.GetBuffer<CityModifier>(city.City,true);
+            if(educated==1&&(int)age<=2)
+            {
+                buildingDemand.Add(2,home,CapacityOptimization.Probability(
+                    ApplyToSchoolSystem.GetEnteringProbability(age,worker,2,citizen.m_WellBeing,willingness,modifiers,ref parameters)),false);
+            }
+            else if(educated==2&&citizen.GetFailedEducationCount()<3)
+            {
+                double university=CapacityOptimization.Probability(
+                    ApplyToSchoolSystem.GetEnteringProbability(age,worker,4,citizen.m_WellBeing,willingness,modifiers,ref parameters));
+                double college=CapacityOptimization.Probability(
+                    ApplyToSchoolSystem.GetEnteringProbability(age,worker,3,citizen.m_WellBeing,willingness,modifiers,ref parameters));
+                buildingDemand.Add(4,home,university,false);
+                buildingDemand.Add(3,home,CapacityOptimization.CollegeWeight(university,college),false);
+            }
         }
 
         private void TickObservation(double now,uint? frame)
         {
             if(!observing&&now>=nextObservation)
             {
-                if(!firstFrame.HasValue&&frame.HasValue)firstFrame=frame;
-                scan=seekers.ToEntityArray(Allocator.Persistent);
-                observing=true;aggregating=false;scanIndex=aggregateIndex=scanUnknown=0;overflow=false;
+                // Native eligibility is a present-state snapshot, valid even paused.
+                if(!frame.HasValue||education.CalculateEntityCount()!=1||time.CalculateEntityCount()!=1||
+                    city==null||!Valid(city.City)||!em.HasBuffer<CityModifier>(city.City))return;
+                parameters=education.GetSingleton<EducationParameterData>();
+                currentDay=TimeSystem.GetDay(frame.Value,time.GetSingleton<TimeData>());
+                scan=citizens.ToEntityArray(Allocator.Persistent);
+                observing=true;scanIndex=scanUnknown=0;buildingDemand=new DemandData();
             }
             if(!observing)return;
             var clock=Stopwatch.StartNew();int count=0;
-            if(!aggregating)
+            while(scanIndex<scan.Length)
             {
-                while(scanIndex<scan.Length)
-                {
-                    Observe(scan[scanIndex++],frame);
-                    if(++count>=512||((count&31)==0&&clock.ElapsedMilliseconds>=3))return;
-                }
-                scan.Dispose();scan=default;aggregating=true;
-                aggregateKeys=sightings.Keys.ToArray();
-                buildingDemand=new DemandData();
+                Observe(scan[scanIndex++]);
+                if(++count>=2048||((count&31)==0&&clock.ElapsedMilliseconds>=3))return;
             }
-            while(aggregateIndex<aggregateKeys.Length)
-            {
-                Aggregate(aggregateKeys[aggregateIndex++],frame);
-                if(++count>=512||((count&31)==0&&clock.ElapsedMilliseconds>=3))return;
-            }
-            completedScans++;
+            scan.Dispose();scan=default;observing=false;
             buildingDemand.UnknownTier=scanUnknown;
-            buildingDemand.Total+=scanUnknown;
-            buildingDemand.Complete=!overflow&&frame.HasValue&&firstFrame.HasValue&&completedScans>=3&&
-                unchecked(frame.Value-firstFrame.Value)>=WarmupFrames;
-            demand=buildingDemand;buildingDemand=null;aggregateKeys=null;
-            observing=aggregating=false;nextObservation=now+.8;
+            buildingDemand.Complete=true;
+            demand=buildingDemand;buildingDemand=null;nextObservation=now+8;
         }
 
         private static List<Site> MakeSites(IEnumerable<SchoolRow> rows)
@@ -204,7 +221,7 @@ namespace AdvancedSchoolTab
             {
                 var x=a[i];var y=b[i];
                 if(x.Entity!=y.Entity||x.Road!=y.Road||x.Position!=y.Position||x.Tier!=y.Tier||
-                    x.Capacity!=y.Capacity||x.Enrolled.HasValue!=y.Enrolled.HasValue)return false;
+                    x.Capacity!=y.Capacity||x.Baseline!=y.Baseline||x.Enrolled.HasValue!=y.Enrolled.HasValue)return false;
             }
             return true;
         }
@@ -225,33 +242,45 @@ namespace AdvancedSchoolTab
                 if(group.Count==0)
                 {
                     // No such school to optimize: do not assign to a different level.
-                    foreach(var home in demandHomes)result.Unreachable+=home.Value;
-                    result.Unreachable+=observed.UnknownHomes[level];
+                    result.Unreachable+=CapacityOptimization.CountExpected(demandHomes.Values.Sum());
+                    result.UnknownHomes+=CapacityOptimization.CountExpected(observed.UnknownHomes[level]);
+                    if(observed.UnknownHomes[level]>0)partial=true;
                     continue;
                 }
                 if(group.Any(s=>!s.Capacity.HasValue||!s.Enrolled.HasValue||
                     s.Capacity.Value<0||s.Enrolled.Value<0))
-                {partial=true;result.UnknownSchools+=group.Count;continue;}
-                var routed=result.Graph.NearestDemand(snap,
-                    group.Select(s=>new CoverageRequest.Site(s.Entity,s.Road,s.Position,s.Capacity.Value)).ToList(),
-                    demandHomes,limits[level],token,
-                    out int missingHomes,out int missingSchools,out int unreachable);
-                result.UnknownSchools+=missingSchools;
-                result.UnknownHomes+=missingHomes+observed.UnknownHomes[level];
-                result.Unreachable+=unreachable;
-                // One unknown school access can change the nearest allocation
-                // throughout this tier. Missing homes also make reductions unsafe.
-                // Do not offer misleading values for the affected tier.
-                if(missingSchools>0||missingHomes>0||observed.UnknownHomes[level]>0)
-                {partial=true;continue;}
-                foreach(var school in group)
+                {partial=true;result.UnknownSchools+=group.Count;foreach(var school in group)result.Reasons[school.Entity]="unknown-school";continue;}
+                var schoolSites=group.Select(x=>new CoverageRequest.Site(x.Entity,x.Road,x.Position,x.Capacity.Value)).ToList();
+                // Original effective prefab + extensions is stable under AST manual/auto
+                // capacity changes. Unknown baseline uses zero stable slots (nearest fallback).
+                var modeled=result.Graph.LocalCatchment(snap,schoolSites,group.Select(x=>Math.Max(0,x.Baseline??0)).ToArray(),
+                    demandHomes,limits[level],token);
+                result.UnknownSchools+=modeled.missingSchools;
+                result.UnknownHomes+=CapacityOptimization.CountExpected(modeled.missingHomes+observed.UnknownHomes[level]);
+                if(modeled.missingSchools>0)
+                {partial=true;foreach(var school in group)result.Reasons[school.Entity]="unknown-school";continue;}
+                result.Unreachable+=CapacityOptimization.CountExpected(modeled.current.Unreachable);
+                bool unknownOrigin=modeled.missingHomes>0||observed.UnknownHomes[level]>0;
+                if(unknownOrigin)partial=true;
+                var confirmed=result.Graph.NearestDemand(snap,schoolSites,
+                    observed.Confirmed[level],limits[level],token,out _,out _,out _);
+                for(int index=0;index<group.Count;index++)
                 {
-                    routed.TryGetValue(school.Entity,out int additional);
-                    bool completeWindow=observed.Complete&&observed.UnknownTier==0;
-                    if(!CapacityOptimization.CanRecommend(school.Enrolled,school.Capacity,
-                        additional,completeWindow,out int recommend))
-                    {partial=true;result.Skipped++;continue;}
-                    result.Recommendations[school.Entity]=recommend;
+                    var school=group[index];
+                    int local=CapacityOptimization.CountExpected(modeled.planned.Assigned[index]+modeled.planned.ShortageByNearest[index]);
+                    confirmed.TryGetValue(school.Entity,out int active);
+                    result.Eligible[school.Entity]=local;
+                    result.Confirmed[school.Entity]=active;
+                    result.Unserved[school.Entity]=CapacityOptimization.CountExpected(modeled.current.ShortageByNearest[index]);
+                    bool completeWindow=observed.Complete&&observed.UnknownTier==0&&!unknownOrigin;
+                    var recommend=CapacityOptimization.RecommendLocal(school.Enrolled.Value,local);
+                    if(recommend.HasValue)result.Estimates[school.Entity]=recommend.Value;
+                    if(!recommend.HasValue||(!completeWindow&&(local<=school.Capacity.Value||recommend.Value<=school.Capacity.Value)))
+                    {partial=true;result.Skipped++;result.Reasons[school.Entity]=unknownOrigin?"unknown-origin":completeWindow?"oversized":"incomplete";continue;}
+                    // Incomplete coverage allows only a positive lower-bound local
+                    // seat deficit, never pure headroom or an arbitrary reduction.
+                    if(!completeWindow)result.Reasons[school.Entity]=unknownOrigin?"unknown-origin":"incomplete";
+                    result.Recommendations[school.Entity]=recommend.Value;
                 }
             }
             result.State=partial?"partial":"ready";
@@ -262,7 +291,7 @@ namespace AdvancedSchoolTab
             => a!=null&&b!=null&&a.Complete==b.Complete&&a.UnknownTier==b.UnknownTier&&
                 a.UnknownHomes.SequenceEqual(b.UnknownHomes);
 
-        /// <summary>Call on the game UI thread even outside Education; only build the road
+        /// <summary>Call on the game UI thread; observe eligibility and build the road
         /// graph or publish recommendations while the education overview is active.</summary>
         internal void Tick(double now,bool show,IEnumerable<SchoolRow> rows,
             int elementaryDistance,int highDistance,int higherDistance,uint? simulationFrame=null)
@@ -270,13 +299,12 @@ namespace AdvancedSchoolTab
             if(faulted)return;
             try
             {
-                TickObservation(now,simulationFrame);
                 if(!show)
                 {
-                    if(showing)StopGraph();
+                    if(showing){StopGraph();StopObservation();}
                     showing=false;Status="unavailable";return;
                 }
-                showing=true;
+                showing=true;TickObservation(now,simulationFrame);
                 // Newly discovered unlocated demand must immediately revoke an
                 // earlier complete recommendation instead of silently keeping it.
                 if(outcome!=null&&!SameSafety(outcome.Basis,demand))Invalidate();
@@ -324,7 +352,7 @@ namespace AdvancedSchoolTab
                             if(lastLogState!=Status||now>=nextLog)
                             {
                                 lastLogState=Status;nextLog=now+30;
-                                Mod.Log.Info($"AST capacity estimate: {Status}, {solved.Recommendations.Count}/{sites.Count} schools, {Expected} observed seekers, {solved.UnknownHomes} unknown origins, {solved.UnknownSchools} unknown schools, {solved.Unreachable} outside route limits, {solved.Skipped} unsafe estimates.");
+                                Mod.Log.Info($"AST capacity estimate: {Status}, {solved.Recommendations.Count}/{sites.Count} schools, {Expected} expected additional applicants, {solved.Basis.ConfirmedCount} active seekers, native eligibility estimate by level (resident enrolled + expected) {string.Join("/",Enumerable.Range(1,4).Select(i=>solved.Basis.ExistingByTier[i]+CapacityOptimization.CountExpected(solved.Basis.ExpectedByTier[i])))}, {solved.UnknownHomes} unknown origins, {solved.UnknownSchools} unknown schools, {solved.Unreachable} outside route limits, {solved.Skipped} unsafe estimates.");
                             }
                         }
                     }
@@ -374,8 +402,7 @@ namespace AdvancedSchoolTab
         private void StopObservation()
         {
             if(scan.IsCreated)scan.Dispose();scan=default;
-            observing=aggregating=false;aggregateKeys=null;buildingDemand=demand=null;
-            sightings.Clear();firstFrame=null;completedScans=0;nextObservation=0;
+            observing=false;buildingDemand=demand=null;nextObservation=0;
         }
 
         internal void Reset()

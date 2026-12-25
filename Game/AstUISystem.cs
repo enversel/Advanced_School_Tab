@@ -48,7 +48,8 @@ namespace AdvancedSchoolTab
     {
         public string id,name;
         public int tier;
-        public int? students,capacity,recommendedCapacity,baseCapacity;
+        public int? students,capacity,recommendedCapacity,baseCapacity,eligibleDemand,unservedDemand,confirmedDemand,estimatedCapacity;
+        public string optimizationReason;
         public float? upkeepPercent,groundX,groundY;
         public bool capacityEditable;
         public double? ratio;
@@ -59,8 +60,10 @@ namespace AdvancedSchoolTab
     {
         public int mode,tier,threshold,state,eligible,total,missing,unreachable,students,unknownHomes,preview,missingDemand,maxDistance;
         public bool education,panelConnected,capacityReady,optimizationReady;
-        public string optimizationStatus;
-        public int optimizationCount,optimizationExpected;
+        public string optimizationStatus,optimizationMessage,optimizationAction;
+        public bool optimizationPaused;
+        public int optimizationCount,optimizationExpected,optimizationObserved,optimizationApplied,optimizationActionSerial;
+        public int? optimizationDemand,optimizationUnreachable;
         public string selectedName;
     }
     public sealed partial class AstUISystem : UISystemBase
@@ -84,6 +87,10 @@ namespace AdvancedSchoolTab
         private bool ready,panelConnected,loggedInfo;
         private double nextSchoolRefresh,nextResidences,nextLabel,nextBars;
         private string lastContext="";
+        private string optimizationAction;
+        private int optimizationApplied,optimizationActionSerial;
+        private uint? lastSimulationFrame;
+        private double lastSimulationAdvance;
         private string lastFault="",lastPreviewProbe="";
         private int missingHomes,totalStudents;
         private List<Shade> residenceShades=new List<Shade>();
@@ -121,7 +128,11 @@ namespace AdvancedSchoolTab
             capacitySystem=World.GetOrCreateSystemManaged<AstCapacitySystem>();
             simulation=World.GetOrCreateSystemManaged<SimulationSystem>();
             var seekerQuery=GetEntityQuery(ComponentType.ReadOnly<Game.Citizens.HasSchoolSeeker>());
-            optimizer=new CapacityOptimizer(EntityManager,edgeQuery,nodeQuery,homeQuery,seekerQuery);
+            var citizenQuery=GetEntityQuery(ComponentType.ReadOnly<Game.Citizens.Citizen>());
+            var educationQuery=GetEntityQuery(ComponentType.ReadOnly<Game.Prefabs.EducationParameterData>());
+            var timeQuery=GetEntityQuery(ComponentType.ReadOnly<Game.Common.TimeData>());
+            optimizer=new CapacityOptimizer(EntityManager,edgeQuery,nodeQuery,homeQuery,seekerQuery,
+                citizenQuery,educationQuery,timeQuery,World.GetOrCreateSystemManaged<Game.Simulation.CitySystem>());
             registry=new SchoolRegistry(EntityManager,names,schoolQuery,capacitySystem);
             coverage=new CoverageController(EntityManager,edgeQuery,nodeQuery,homeQuery);
             markers=new SchoolMarkerVisibility(EntityManager, GetEntityQuery(ComponentType.ReadOnly<BuildingMarkerData>(), ComponentType.ReadOnly<NotificationIconData>()), World.GetOrCreateSystemManaged<NotificationIconRenderSystem>(), World.GetOrCreateSystemManaged<IconClusterSystem>(), prefabs);
@@ -160,6 +171,8 @@ namespace AdvancedSchoolTab
             lastBarCount=-1;
             residenceShades.Clear();missingHomes=totalStudents=0;
             lastContext="";lastFault="";lastPreviewProbe="";
+            optimizationAction=null;optimizationApplied=optimizationActionSerial=0;
+            lastSimulationFrame=null;lastSimulationAdvance=0;
             filters=SchoolFilter.All;
             filterBinding?.Update((int)filters);
             PublishOff();
@@ -190,27 +203,57 @@ namespace AdvancedSchoolTab
             if(parts.Length!=2||!TrySchoolId(parts[0],out var e))return;
             int direction=parts[1]=="+1"?1:parts[1]=="-1"?-1:0;
             if(direction==0||!capacitySystem.TryAdjust(e,direction))return;
+            optimizationAction=null;optimizationApplied=0;
             OnCapacityChanged();
+        }
+        private void ReportOptimization(string action,int count=0)
+        {
+            optimizationAction=action;optimizationApplied=count;
+            unchecked{optimizationActionSerial++;}
+            Mod.Log.Info($"AST optimization command: {action}, {count} changes, snapshot {optimizer?.Status}, {optimizer?.Recommended.Count??0} recommendations.");
         }
         private void OptimizeSchool(string id)
         {
-            if(!CanEditCapacity()||string.IsNullOrEmpty(id)||id.Length>40)return;
+            if(!CanEditCapacity()||string.IsNullOrEmpty(id)||id.Length>40)
+            {ReportOptimization("rejected");return;}
             var fields=id.Split('|');
-            if(fields.Length!=2||!TrySchoolId(fields[0],out var e)||!int.TryParse(fields[1],out int shown)||
-                !optimizer.Recommended.TryGetValue(e,out int recommended)||shown!=recommended)return;
-            if(capacitySystem.TrySetBatch(new Dictionary<Entity,int>{{e,recommended}},true))OnCapacityChanged();
+            if(fields.Length!=2||!TrySchoolId(fields[0],out var e)||!int.TryParse(fields[1],out int shown))
+            {ReportOptimization("rejected");return;}
+            if(!optimizer.Recommended.TryGetValue(e,out int recommended)||shown!=recommended)
+            {ReportOptimization("stale");return;}
+            if(!capacitySystem.TryGetState(e,out var current))
+            {ReportOptimization("failed");return;}
+            if(current.Effective==recommended){ReportOptimization("unchanged");return;}
+            if(capacitySystem.TrySetBatch(new Dictionary<Entity,int>{{e,recommended}},true))
+            {ReportOptimization("applied",1);OnCapacityChanged();}
+            else ReportOptimization("failed");
         }
         private void OptimizeAll(string confirmation)
         {
-            if(confirmation!="confirm"||!CanEditCapacity()||!optimizer.CanApplyBulk)return;
-            // A mature estimate applies to every calculated real school, not only visible
-            // or filter-selected labels. Unknown or oversized schools are preserved.
+            if(confirmation!="confirm"||!CanEditCapacity())
+            {ReportOptimization("rejected");return;}
+            if(!optimizer.CanApplyBulk)
+            {ReportOptimization("stale");return;}
+            // Revalidate all members before touching any native data. Partial
+            // snapshots may act on only the known subset; unknown schools stay intact.
             var rows=registry.Schools.Values.Where(row=>registry.Valid(row.Entity)).ToList();
-            if(rows.Count==0||optimizer.Recommended.Count==0||
-                optimizer.Recommended.Keys.Any(e=>!registry.Valid(e)||!registry.Schools.ContainsKey(e)))return;
-            if(optimizer.Ready&&(rows.Count!=optimizer.Recommended.Count||
-                rows.Any(row=>!optimizer.Recommended.ContainsKey(row.Entity))))return;
-            if(capacitySystem.TrySetBatch(optimizer.Recommended,true))OnCapacityChanged();
+            var recommendations=optimizer.Recommended;
+            if(rows.Count==0||recommendations.Count==0||
+                recommendations.Keys.Any(e=>!registry.Valid(e)||!registry.Schools.ContainsKey(e))||
+                (optimizer.Ready&&(rows.Count!=recommendations.Count||
+                    rows.Any(row=>!recommendations.ContainsKey(row.Entity)))))
+            {ReportOptimization("stale");return;}
+            var changes=new Dictionary<Entity,int>();
+            foreach(var pair in recommendations)
+            {
+                if(!capacitySystem.TryGetState(pair.Key,out var current))
+                {ReportOptimization("failed");return;}
+                if(current.Effective!=pair.Value)changes.Add(pair.Key,pair.Value);
+            }
+            if(changes.Count==0){ReportOptimization("unchanged");return;}
+            if(capacitySystem.TrySetBatch(changes,true))
+            {ReportOptimization("applied",changes.Count);OnCapacityChanged();}
+            else ReportOptimization("failed");
         }
         private void ToggleFilter(int bit)
         {
@@ -291,6 +334,9 @@ namespace AdvancedSchoolTab
             try
             {
                 double now=UnityEngine.Time.realtimeSinceStartupAsDouble;
+                uint currentFrame=simulation.frameIndex;
+                if(!lastSimulationFrame.HasValue||lastSimulationFrame.Value!=currentFrame)
+                {lastSimulationFrame=currentFrame;lastSimulationAdvance=now;}
                 ResolveEducation();
                 bool edu=education!=null&&tools.activeInfoview==education;
                 var currentTier=PlacementTier();
@@ -358,6 +404,10 @@ namespace AdvancedSchoolTab
                     education=edu,panelConnected=panelConnected,threshold=threshold,maxDistance=maxDistance,
                     optimizationReady=CanEditCapacity()&&optimizer.CanApplyBulk,
                     optimizationStatus=CanEditCapacity()?optimizer.Status:"unavailable",
+                    optimizationMessage=CanEditCapacity()?optimizer.Status:"unavailable",
+                    optimizationPaused=now-lastSimulationAdvance>=3,optimizationObserved=optimizer.ObservedSeekers,
+                    optimizationDemand=optimizer.TotalDemand,optimizationUnreachable=optimizer.UnreachableDemand,
+                    optimizationAction=optimizationAction,optimizationApplied=optimizationApplied,optimizationActionSerial=optimizationActionSerial,
                     optimizationCount=CanEditCapacity()?optimizer.Recommended.Count:0,optimizationExpected=registry.Schools.Count,
                     state=(int)(mode==AstMode.Placement?coverage.State:CoverageState.Ready),
                     eligible=coverage.Result?.EligibleSchools??0,total=coverage.Result?.TotalSchools??0,
@@ -395,6 +445,12 @@ namespace AdvancedSchoolTab
                 rows.Add(new LabelDto{id=row.Entity.Index+":"+row.Entity.Version,tier=(int)row.Tier,name=row.Name,
                     students=row.Students,capacity=row.Capacity,ratio=SchoolPolicy.Occupancy(row.Students,row.Capacity),
                     baseCapacity=row.BaseCapacity,recommendedCapacity=recommendation,capacityEditable=editable,
+                    optimizationReason=editable?
+                        (optimizer.UnavailableReason.TryGetValue(row.Entity,out string reason)?reason:recommendation.HasValue?null:optimizer.Status):"unsupported",
+                    estimatedCapacity=editable&&optimizer.EstimatedCapacity.TryGetValue(row.Entity,out int estimate)?(int?)estimate:null,
+                    eligibleDemand=editable&&optimizer.EligibleDemand.TryGetValue(row.Entity,out int eligible)?(int?)eligible:null,
+                    unservedDemand=editable&&optimizer.UnservedDemand.TryGetValue(row.Entity,out int shortage)?(int?)shortage:null,
+                    confirmedDemand=editable&&optimizer.ConfirmedDemand.TryGetValue(row.Entity,out int confirmed)?(int?)confirmed:null,
                     upkeepPercent=row.BaseCapacity.HasValue&&row.Capacity.HasValue?(float?)(100*CapacityAdjustmentPolicy.CostMultiplier(row.BaseCapacity.Value,row.Capacity.Value)):null,
                     groundX=projectedGround?(float?)groundX:null,groundY=projectedGround?(float?)groundY:null,
                     x=x,y=y,selected=mode==AstMode.Selected&&selected==row.Entity});

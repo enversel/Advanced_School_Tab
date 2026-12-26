@@ -52,6 +52,7 @@ GPL-3.0 · Source and feedback: https://github.com/enversel/Advanced_School_Tab
   <ModVersion Value="0.2.1" />
   <GameVersion Value="1.7.0f1" />
   <ChangeLog Value="Fixed school labels disappearing behind buildings or other overlays; capacity optimization now calculates only on request. Corrected actual maintenance and staffing costs to scale with school capacity while preserving individual wages. Expanded university capacity to 750–30,000 seats. Added save/disable cleanup and diagnostic logging." />
+  <ForumLink Value="https://forum.paradoxplaza.com/forum/threads/advanced-school-tab-feedback-discussion.1956967/" />
   <ExternalLink Type="github" Url="https://github.com/enversel/Advanced_School_Tab" />
   <Disclosure>AI assistance was used to develop and review the mod, create supporting artwork, and prepare documentation and translations.</Disclosure>
 </Publish>

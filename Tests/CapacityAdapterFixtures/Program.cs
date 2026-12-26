@@ -165,9 +165,11 @@ static class Program
         Assert(f.Em.DisabledEntities==0&&!f.Em.HasBuffer<InstalledUpgrade>(school),"before-save detaches runtime-only entities and added buffer");
         Assert(f.Em.HasComponent<AstCapacityOffset>(school)&&f.Em.GetComponentData<AstCapacityOffset>(school).Offset==100,"durable offset retained for serializer");
         Assert(f.NativeCapacity(school)==1000&&!f.System.Ready,"save mode exposes native baseline and blocks writes");
+        Assert(f.RawUpkeep(school,Resource.Money)==100&&f.WorkerLimit(school)==16,"serialized native cash/workforce restore baseline");
         f.Tick();Assert(f.Em.DisabledEntities==0&&!f.System.TryAdjust(school,+1),"do not reattach while saving");
         save.Enabled=false;f.Tick();
         Assert(f.NativeCapacity(school)==1100&&f.Em.DisabledEntities==4&&f.System.Ready,"save complete restores correction");
+        Assert(f.RawUpkeep(school,Resource.Money)==110&&f.WorkerLimit(school)==9,"reapplies transient economy after save");
         f.System.FixturePreload();
         Assert(f.NativeCapacity(school)==1000&&f.Em.DisabledEntities==0,"city preload detaches all ghosts");
         f.System.FixtureLoaded();f.Tick();
@@ -233,9 +235,46 @@ static class Program
         Assert(f.NativeCapacity(a)==500,"capacity stable after economics update");
         f.System.FixturePreload();Assert(f.RawUpkeep(a,Resource.Money)==300&&f.Em.DisabledEntities==0,"all aliases detached at preload");
     }
+    static void DisableWithEconomicAliases()
+    {
+        var f=new Fixture();var p=f.Prefab(1000);
+        var a=f.School(p,0,true);var b=f.School(p,0,false);
+        var upgrade=f.Upgrade(a,100,true);
+        var realData=f.Em.GetComponentData<PrefabRef>(upgrade).m_Prefab;
+        var originalCash=f.RawUpkeep(a,Resource.Money);
+        Assert(f.System.TrySetBatch(new Dictionary<Entity,int>{{a,550},{b,500}},false),"two schools adjusted");
+        var ghosts=f.Em.GetBuffer<InstalledUpgrade>(a).Where(x=>x.m_Upgrade!=upgrade).Select(x=>x.m_Upgrade)
+            .Concat(f.Em.GetBuffer<InstalledUpgrade>(b).Select(x=>x.m_Upgrade)).ToArray();
+        var ghostData=ghosts.Select(x=>f.Em.GetComponentData<PrefabRef>(x).m_Prefab).ToArray();
+        var save=f.World.GetOrCreateSystemManaged<SaveGameSystem>();save.Enabled=true;
+        f.World.GetOrCreateSystemManaged<AstCapacityBeforeSave>().FixtureTick();
+        Assert(ghosts.Concat(ghostData).All(x=>!f.Em.Exists(x)),"all synthetic references and alias entities destroyed before serializer");
+        Assert(f.Em.GetBuffer<InstalledUpgrade>(a).Select(x=>x.m_Upgrade).SequenceEqual(new[]{upgrade}),"original real upgrade only at serialization");
+        Assert(!f.Em.HasBuffer<InstalledUpgrade>(b)&&f.Em.Exists(realData),"unmodified archetype and native prefab preserved");
+        Assert(f.RawUpkeep(a,Resource.Money)==originalCash&&f.RawUpkeep(b,Resource.Money)==100,"vanilla cash restored at serialization");
+        Assert(f.WorkerLimit(a)==16&&f.WorkerLimit(b)==16,"vanilla workforce restored at serialization");
+        save.Enabled=false;f.Tick();
+        Assert(f.NativeCapacity(a)==550&&f.RawUpkeep(a,Resource.Money)==100,"offset reconstructs native economics after save");
+        Mod.Loaded=false;
+        try
+        {
+            Mod.RestoreCapacityCorrections?.Invoke();
+            Assert(!f.System.Ready&&!f.System.TryAdjust(a,1),"unloaded mod rejects stale UI capacity command");
+            Assert(f.Em.DisabledEntities==0&&!f.Em.HasBuffer<InstalledUpgrade>(b),"all runtime-only aliases removed on unload");
+            Assert(f.RawUpkeep(a,Resource.Money)==originalCash&&f.RawUpkeep(b,Resource.Money)==100,"vanilla cash restored on unload");
+            Assert(f.WorkerLimit(a)==16&&f.WorkerLimit(b)==16,"vanilla staffing restored on unload");
+            f.Tick();Assert(f.Em.DisabledEntities==0&&f.NativeCapacity(a)==1100,"unloaded system never reattaches aliases");
+            // Model an unmodded loader dropping the single custom offset.
+            // This is not an assertion of the real game's unknown-type handling.
+            f.Em.RemoveComponent<AstCapacityOffset>(a);f.Em.RemoveComponent<AstCapacityOffset>(b);
+            Assert(f.NativeCapacity(a)==1100&&f.NativeCapacity(b)==1000,"offset absent: original school specs still readable");
+            Assert(f.Em.Exists(upgrade)&&f.Em.Exists(realData),"real extensions survive disable");
+        }
+        finally{Mod.Loaded=true;}
+    }
     static void Main()
     {
-        IsolatedCapacityAndUpkeep();ClampAndGuard();SaveAndRestore();BatchFailClosed(false);BatchFailClosed(true);RealCashAndStaffRegression();EconomicChangesAndUsage();
+        IsolatedCapacityAndUpkeep();ClampAndGuard();SaveAndRestore();BatchFailClosed(false);BatchFailClosed(true);RealCashAndStaffRegression();EconomicChangesAndUsage();DisableWithEconomicAliases();
         Console.WriteLine("AST capacity adapter fixtures: "+checks+" checks passed (explicit mock ECS/native shapes; NOT game SDK).");
     }
 }

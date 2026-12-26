@@ -31,8 +31,14 @@ namespace AdvancedSchoolTab
         public void OnDispose()
         {
             Loaded = false;
-            RestoreSchoolMarkers?.Invoke(); RestoreSchoolMarkers=null;
-            RestoreCapacityCorrections?.Invoke();RestoreCapacityCorrections=null;
+            // Economy/capacity cleanup cannot be skipped if an unrelated UI
+            // marker system throws during the mod lifecycle.
+            try { RestoreCapacityCorrections?.Invoke(); }
+            catch (System.Exception e) { Log.Error(e); }
+            finally { RestoreCapacityCorrections=null; }
+            try { RestoreSchoolMarkers?.Invoke(); }
+            catch (System.Exception e) { Log.Error(e); }
+            finally { RestoreSchoolMarkers=null; }
             Settings?.UnregisterInOptionsUI();
             Settings = null;
             Log.Info("AST disposed.");

@@ -53,6 +53,7 @@ namespace AdvancedSchoolTab
             internal Entity Entry, Data;
             internal int Baseline, Effective, Delta;
             internal bool AddedBuffer;
+            internal int? OriginalWorkerLimit;
             internal Resource[] Resources;
             internal EconomicSource[] Sources;
             internal readonly List<CostCorrection> Costs=new List<CostCorrection>();
@@ -84,7 +85,7 @@ namespace AdvancedSchoolTab
         private bool ready, faulted, suspended;
         private double nextCheck;
 
-        internal bool Ready => ready && !faulted && !suspended && saving!=null && !saving.Enabled && !ToolEditing();
+        internal bool Ready => Mod.Loaded && ready && !faulted && !suspended && saving!=null && !saving.Enabled && !ToolEditing();
         internal bool Faulted => faulted;
         [Preserve] protected override void OnCreate()
         {
@@ -96,7 +97,7 @@ namespace AdvancedSchoolTab
             tools=World.GetOrCreateSystemManaged<ToolSystem>();
             // Register the new ISerializable type before the first save/load library scan.
             World.GetOrCreateSystemManaged<SerializerSystem>().SetDirty();
-            Mod.RestoreCapacityCorrections=DetachAll;
+            Mod.RestoreCapacityCorrections=DisableAndDetach;
         }
         protected override void OnGamePreload(Purpose purpose,GameMode gameMode)
         {
@@ -161,10 +162,10 @@ namespace AdvancedSchoolTab
             // UpdateBefore<...,BeginPrefabSerializationSystem> in Serialize phase.
             // The actual InstalledUpgrade buffer is runtime-only; ensure the
             // serializer and prefab-reference check never see the synthetic entities.
-            if(!ready)return;
-            DetachAll();
+            if(!ready&&corrections.Count==0)return;
             suspended=true;nextCheck=0;
-            Mod.Log.Info("AST capacity: detached transient corrections before save.");
+            DetachAll();
+            Mod.Log.Info("AST capacity: detached transient corrections before save (capacity, upkeep and workplace).");
         }
         private bool ValidSchool(Entity e)
         {
@@ -448,6 +449,7 @@ namespace AdvancedSchoolTab
             if(target==baseline)return NativeMatches(school,target,original,previous,1f,0);
             var c=new Correction{Baseline=baseline,Effective=target,Delta=target-baseline,Resources=resources,Sources=sources};
             int? nativeBefore=NativeWorkers(school);
+            c.OriginalWorkerLimit=nativeBefore;
             try
             {
                 c.AddedBuffer=!em.HasBuffer<InstalledUpgrade>(school);
@@ -521,15 +523,43 @@ namespace AdvancedSchoolTab
         private void Detach(Entity school)
         {
             if(!corrections.TryGetValue(school,out var c))return;
+            // Finish tracked jobs before removing the only live references to
+            // runtime data. Never destroy an entity while still in InstalledUpgrade.
+            EntityManager.CompleteAllTrackedJobs();
             RemoveEntry(school,c);
             Destroy(c.Entry);Destroy(c.Data);
             foreach(var cost in c.Costs){Destroy(cost.Entry);Destroy(cost.Data);}
             corrections.Remove(school);
-            RefreshWorkers(school);
+            // Worker counts are ordinary game data. Even if a different game
+            // version fails to recompute the original limit, do not interrupt
+            // removal of other schools' transient entities.
+            try{RefreshWorkers(school);}
+            catch(Exception e)
+            {
+                Mod.Log.Error(e);
+                var em=EntityManager;
+                if(c.OriginalWorkerLimit.HasValue&&ValidSchool(school)&&em.HasComponent<WorkProvider>(school))
+                {
+                    var work=em.GetComponentData<WorkProvider>(school);
+                    work.m_MaxWorkers=c.OriginalWorkerLimit.Value;
+                    em.SetComponentData(school,work);
+                    Mod.Log.Warn("AST economics: restored original native worker limit after readback failure.");
+                }
+            }
         }
         private void DetachAll()
         {
-            foreach(var school in corrections.Keys.ToArray())Detach(school);
+            var errors=new List<Exception>();
+            foreach(var school in corrections.Keys.ToArray())
+                try{Detach(school);}
+                catch(Exception e){errors.Add(e);Mod.Log.Error(e);}
+            if(errors.Count!=0)
+                throw new AggregateException("AST transient cleanup failed; do not rely on this save.",errors);
+        }
+        private void DisableAndDetach()
+        {
+            ready=false;suspended=true;nextCheck=0;
+            DetachAll();
         }
         private void Fail(string reason)
         {
@@ -539,7 +569,9 @@ namespace AdvancedSchoolTab
         }
         [Preserve] protected override void OnDestroy()
         {
-            ready=false;DetachAll();Mod.RestoreCapacityCorrections=null;base.OnDestroy();
+            ready=false;
+            try { DetachAll(); }
+            finally { Mod.RestoreCapacityCorrections=null;base.OnDestroy(); }
         }
     }
 

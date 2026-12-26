@@ -2,7 +2,7 @@
 
 **2026-12-25 최초 업로드 성공**: Mod ID `174023`. [Paradox Mods 항목](https://mods.paradoxplaza.com/mods/174023/Windows). 공개 페이지에서 0.1.0 공개 및 구독을 확인했습니다. 최초 게시 절차는 기록용입니다. 새 버전에는 절대 `Publish`를 다시 실행하지 않습니다.
 
-현재 배포 후보 버전 0.2.0 / 대상 게임 1.7.0f1 (2026-12-02 [공식 Steam 패치 노트](https://store.steampowered.com/news/app/949230/view/704412002724873322)). 게임 메인 메뉴의 실제 버전도 확인하세요. 모드 의존성은 없습니다. 모드 코드와 UI, 언어는 하나의 패키지로 배포합니다.
+현재 배포 후보 버전 0.2.1 / 대상 게임 1.7.0f1 (2026-12-02 [공식 Steam 패치 노트](https://store.steampowered.com/news/app/949230/view/704412002724873322)). 게임 메인 메뉴의 실제 버전도 확인하세요. 모드 의존성은 없습니다. 모드 코드와 UI, 언어는 하나의 패키지로 배포합니다.
 
 ## 1. 소스 및 썸네일 확인
 
@@ -10,6 +10,7 @@
 
 ```powershell
 Set-Location C:\CS2Modding\Advanced_School_Tab
+git switch main
 git pull --ff-only origin main
 git rev-parse --short HEAD
 ```
@@ -23,7 +24,7 @@ $config.Publish.Thumbnail.Value
 Test-Path (Join-Path $PWD $config.Publish.Thumbnail.Value)
 ```
 
-현재 ModId는 `174023`, ModVersion은 `0.2.0`이며, Thumbnail은 `Properties/Thumbnail.png`이며 Test-Path는 True여야 합니다. 승인된 512×512 RGB PNG (약 274 KB)는 저장소에 포함되어 있습니다. 별도 복사 불필요. XML의 썸네일 항목은 다음 형식입니다.
+현재 ModId는 `174023`, ModVersion은 `0.2.1`이며, Thumbnail은 `Properties/Thumbnail.png`이며 Test-Path는 True여야 합니다. 승인된 512×512 RGB PNG (약 274 KB)는 저장소에 포함되어 있습니다. 별도 복사 불필요. XML의 썸네일 항목은 다음 형식입니다.
 
 ```xml
 <Thumbnail Value="Properties/Thumbnail.png" />
@@ -43,6 +44,7 @@ if (-not $modsPath) { $modsPath = [Environment]::GetEnvironmentVariable('CSII_LO
 if (-not $modsPath) { $modsPath = Join-Path $env:USERPROFILE 'AppData\LocalLow\Colossal Order\Cities Skylines II\Mods' }
 $env:AST_UI_OUTPUT = Join-Path $modsPath 'AdvancedSchoolTab'
 Set-Location .\UI
+npm.cmd ci
 npm.cmd test
 ```
 

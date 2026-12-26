@@ -98,6 +98,15 @@ static class Program
         Equal(.5,CapacityAdjustmentPolicy.CostMultiplier(1600,800),"upkeep decrease");
         Check(!CapacityAdjustmentPolicy.SafeAutomatic(1500,1400)&&CapacityAdjustmentPolicy.SafeAutomatic(1500,1600),"preserve enrolled");
         Check(!CapacityAdjustmentPolicy.SafeAutomatic(11000,10000),"above cap skip automation");
+        foreach(var tier in new[]{SchoolTier.Elementary,SchoolTier.HighSchool,SchoolTier.College})
+            Check(CapacityAdjustmentPolicy.MinimumFor(tier)==250&&CapacityAdjustmentPolicy.MaximumFor(tier)==10000,"non-university limits unchanged");
+        var university=SchoolTier.University;
+        Check(CapacityAdjustmentPolicy.Next(17500,-1,university)==17400&&CapacityAdjustmentPolicy.Next(17500,1,university)==17600,"large vanilla university +/-100");
+        Check(CapacityAdjustmentPolicy.Next(800,-1,university)==750&&CapacityAdjustmentPolicy.Next(29950,1,university)==30000,"university endpoints");
+        Check(CapacityAdjustmentPolicy.Next(750,-1,university)==750&&CapacityAdjustmentPolicy.Next(30000,1,university)==30000,"university boundary no-op");
+        Check(CapacityAdjustmentPolicy.Offset(17500,20000,university)==2500&&CapacityAdjustmentPolicy.Effective(17500,2500,university)==20000,"university offset roundtrip");
+        Check(CapacityAdjustmentPolicy.ScaleAmount(1000,15000,30000,tier:university)==2000,"university upkeep above old cap");
+        Check(CapacityAdjustmentPolicy.SafeAutomatic(17500,19000,university)&&!CapacityAdjustmentPolicy.SafeAutomatic(30001,30000,university),"university auto protects enrollment");
         Console.WriteLine($"AST core: {count} checks passed.");
     }
 

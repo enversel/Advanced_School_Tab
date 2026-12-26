@@ -287,7 +287,7 @@ namespace AdvancedSchoolTab
                     result.Confirmed[school.Entity]=active;
                     result.Unserved[school.Entity]=CapacityOptimization.CountExpected(modeled.current.ShortageByNearest[index]);
                     bool completeWindow=observed.Complete&&observed.UnknownTier==0&&!unknownOrigin;
-                    var recommend=CapacityOptimization.RecommendLocal(school.Enrolled.Value,local);
+                    var recommend=CapacityOptimization.RecommendLocal(school.Enrolled.Value,local,school.Tier);
                     if(recommend.HasValue)result.Estimates[school.Entity]=recommend.Value;
                     if(!recommend.HasValue||(!completeWindow&&(local<=school.Capacity.Value||recommend.Value<=school.Capacity.Value)))
                     {partial=true;result.Skipped++;result.Reasons[school.Entity]=unknownOrigin?"unknown-origin":completeWindow?"oversized":"incomplete";continue;}

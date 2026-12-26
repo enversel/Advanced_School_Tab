@@ -35,9 +35,10 @@ namespace AdvancedSchoolTab
     {
         internal readonly int Baseline, Effective, Enrolled;
         internal readonly float Multiplier;
-        internal CapacityState(int baseline,int effective,int enrolled)
+        internal readonly SchoolTier Tier;
+        internal CapacityState(int baseline,int effective,int enrolled,SchoolTier tier)
         {
-            Baseline=baseline;Effective=effective;Enrolled=enrolled;
+            Baseline=baseline;Effective=effective;Enrolled=enrolled;Tier=tier;
             Multiplier=(float)CapacityAdjustmentPolicy.CostMultiplier(baseline,effective);
         }
     }
@@ -141,9 +142,9 @@ namespace AdvancedSchoolTab
                 using(var entries=overrides.ToEntityArray(Allocator.Temp))
                     foreach(var school in entries)
                     {
-                        if(!TryBaseline(school,out var baseline,out var resources)) {Detach(school);continue;}
+                        if(!TryBaseline(school,out var baseline,out var resources,out var tier)) {Detach(school);continue;}
                         int offset=EntityManager.GetComponentData<AstCapacityOffset>(school).Offset;
-                        int target=CapacityAdjustmentPolicy.Effective(baseline,offset);
+                        int target=CapacityAdjustmentPolicy.Effective(baseline,offset,tier);
                         if(target==baseline){Detach(school);continue;}
                         if(corrections.TryGetValue(school,out var current)&&current.Baseline==baseline&&
                             current.Effective==target&&current.Resources.SequenceEqual(resources)&&IsAttached(school,current)&&
@@ -197,14 +198,15 @@ namespace AdvancedSchoolTab
         }
         // Baseline includes active real installed extensions, regardless of any AST
         // correction. Sum native SchoolData exactly, ignoring only our own handle.
-        private bool TryBaseline(Entity school,out int capacity,out Resource[] resources)
+        private bool TryBaseline(Entity school,out int capacity,out Resource[] resources,out SchoolTier tier)
         {
-            capacity=0;resources=Array.Empty<Resource>();
+            capacity=0;resources=Array.Empty<Resource>();tier=SchoolTier.None;
             if(!ValidSchool(school))return false;
             var em=EntityManager;var prefab=em.GetComponentData<PrefabRef>(school).m_Prefab;
             if(!ValidEntity(prefab)||!em.HasComponent<SchoolData>(prefab))return false;
             var combined=em.GetComponentData<SchoolData>(prefab);
-            if(SchoolPolicy.Tier(combined.m_EducationLevel)==SchoolTier.None||combined.m_StudentCapacity<0)return false;
+            tier=SchoolPolicy.Tier(combined.m_EducationLevel);
+            if(tier==SchoolTier.None||combined.m_StudentCapacity<0)return false;
             var resourceSet=new HashSet<Resource>{Resource.Money};
             AddUpkeepResources(prefab,resourceSet);
             corrections.TryGetValue(school,out var maintained);
@@ -224,11 +226,11 @@ namespace AdvancedSchoolTab
             resources=resourceSet.OrderBy(x=>x).ToArray();
             return capacity>0;
         }
-        internal int? BaselineOf(Entity school) => TryBaseline(school,out int baseline,out _)?baseline:(int?)null;
+        internal int? BaselineOf(Entity school) => TryBaseline(school,out int baseline,out _,out _)?baseline:(int?)null;
         internal bool TryGetState(Entity school,out CapacityState state)
         {
             state=default;
-            if(!TryBaseline(school,out int baseline,out _)||!EntityManager.HasBuffer<Student>(school))return false;
+            if(!TryBaseline(school,out int baseline,out _,out var tier)||!EntityManager.HasBuffer<Student>(school))return false;
             var em=EntityManager;var students=new HashSet<Entity>();
             foreach(var s in em.GetBuffer<Student>(school,true))
                 if(ValidEntity(s.m_Student)&&!em.HasComponent<Temp>(s.m_Student))students.Add(s.m_Student);
@@ -236,36 +238,36 @@ namespace AdvancedSchoolTab
             var prefab=em.GetComponentData<PrefabRef>(school).m_Prefab;
             if(!UpgradeUtils.TryGetCombinedComponent(em,school,prefab,out SchoolData combined)||
                 combined.m_StudentCapacity<0)return false;
-            state=new CapacityState(baseline,combined.m_StudentCapacity,students.Count);
+            state=new CapacityState(baseline,combined.m_StudentCapacity,students.Count,tier);
             return true;
         }
         internal bool TryAdjust(Entity school,int direction)
         {
             if(!Ready||!TryGetState(school,out var current))return false;
-            int value=CapacityAdjustmentPolicy.Next(current.Effective,direction);
+            int value=CapacityAdjustmentPolicy.Next(current.Effective,direction,current.Tier);
             return value!=current.Effective&&TrySetBatch(new Dictionary<Entity,int>{{school,value}},false);
         }
         internal bool TrySetBatch(IReadOnlyDictionary<Entity,int> requested,bool automatic)
         {
             if(!Ready||requested==null||requested.Count==0)return false;
-            var before=new List<(Entity School,bool Had,int Offset,int Target,int Baseline,Resource[] Resources)>();
+            var before=new List<(Entity School,bool Had,int Offset,int Target,int Baseline,Resource[] Resources,SchoolTier Tier)>();
             try
             {
                 foreach(var pair in requested.OrderBy(x=>x.Key.Index))
                 {
-                    if(!CapacityAdjustmentPolicy.InRange(pair.Value)||!TryGetState(pair.Key,out var current)||
-                        (automatic&&!CapacityAdjustmentPolicy.SafeAutomatic(current.Enrolled,pair.Value))||
-                        !TryBaseline(pair.Key,out int baseline,out var resources))return false;
+                    if(!TryGetState(pair.Key,out var current)||!CapacityAdjustmentPolicy.InRange(pair.Value,current.Tier)||
+                        (automatic&&!CapacityAdjustmentPolicy.SafeAutomatic(current.Enrolled,pair.Value,current.Tier))||
+                        !TryBaseline(pair.Key,out int baseline,out var resources,out _))return false;
                     if(pair.Value==current.Effective)continue;
                     bool had=EntityManager.HasComponent<AstCapacityOffset>(pair.Key);
                     int old=had?EntityManager.GetComponentData<AstCapacityOffset>(pair.Key).Offset:0;
-                    before.Add((pair.Key,had,old,pair.Value,baseline,resources));
+                    before.Add((pair.Key,had,old,pair.Value,baseline,resources,current.Tier));
                 }
                 foreach(var plan in before)
                 {
                     if(!Install(plan.School,plan.Baseline,plan.Target,plan.Resources))
                         throw new InvalidOperationException("native capacity/upkeep verification failed");
-                    int offset=CapacityAdjustmentPolicy.Offset(plan.Baseline,plan.Target);
+                    int offset=CapacityAdjustmentPolicy.Offset(plan.Baseline,plan.Target,plan.Tier);
                     SetOffset(plan.School,offset!=0,offset);
                 }
                 Mod.Log.Info($"AST capacity: {(automatic?"optimization":"manual")} applied to {before.Count} schools.");
@@ -410,12 +412,12 @@ namespace AdvancedSchoolTab
             em.SetComponentData(entry,new PrefabRef{m_Prefab=data});
             return entry;
         }
-        private void AddCostCorrection(Entity school,Correction c,EconomicSource source,int baseline,int target)
+        private void AddCostCorrection(Entity school,Correction c,EconomicSource source,int baseline,int target,SchoolTier tier)
         {
             var changes=source.Upkeeps.Where(x=>x.m_Upkeep.m_Resource!=Resource.NoResource)
                 .Select(x=>new ServiceUpkeepData {m_ScaleWithUsage=x.m_ScaleWithUsage,
                     m_Upkeep=new ResourceStack{m_Resource=x.m_Upkeep.m_Resource,
-                        m_Amount=CapacityAdjustmentPolicy.Difference(x.m_Upkeep.m_Amount,baseline,target)}})
+                        m_Amount=CapacityAdjustmentPolicy.Difference(x.m_Upkeep.m_Amount,baseline,target,tier:tier)}})
                 .Where(x=>x.m_Upkeep.m_Amount!=0).ToArray();
             if(changes.Length==0)return;
             var em=EntityManager;
@@ -439,12 +441,14 @@ namespace AdvancedSchoolTab
         private bool Install(Entity school,int baseline,int target,Resource[] resources)
         {
             Detach(school);
-            if(!ValidSchool(school)||baseline<=0||!CapacityAdjustmentPolicy.InRange(target))return false;
+            if(!ValidSchool(school)||baseline<=0)return false;
             var em=EntityManager;
             em.CompleteAllTrackedJobs();
             var originalPrefab=em.GetComponentData<PrefabRef>(school).m_Prefab;
             if(!UpgradeUtils.TryGetCombinedComponent(em,school,originalPrefab,out SchoolData original)||
                 original.m_StudentCapacity!=baseline||!TryEconomicSources(school,out var sources))return false;
+            var tier=SchoolPolicy.Tier(em.GetComponentData<SchoolData>(originalPrefab).m_EducationLevel);
+            if(tier==SchoolTier.None||!CapacityAdjustmentPolicy.InRange(target,tier))return false;
             var previous=ReadNativeUpkeeps(school);
             if(target==baseline)return NativeMatches(school,target,original,previous,1f,0);
             var c=new Correction{Baseline=baseline,Effective=target,Delta=target-baseline,Resources=resources,Sources=sources};
@@ -471,8 +475,8 @@ namespace AdvancedSchoolTab
                         if(source.HasWorkplace)
                         {nominal=checked(nominal+source.Workplace.m_MaxWorkers);min=checked(min+source.Workplace.m_MinimumWorkersLimit);}
                     if(nominal<0||min<0)throw new InvalidOperationException("invalid native workplace count");
-                    targetNominal=CapacityAdjustmentPolicy.ScaleAmount(nominal,baseline,target,true);
-                    targetMin=CapacityAdjustmentPolicy.ScaleAmount(min,baseline,target,true);
+                    targetNominal=CapacityAdjustmentPolicy.ScaleAmount(nominal,baseline,target,true,tier);
+                    targetMin=CapacityAdjustmentPolicy.ScaleAmount(min,baseline,target,true,tier);
                     var adjustment=new WorkplaceData {m_MaxWorkers=targetNominal-nominal,m_MinimumWorkersLimit=targetMin-min,
                         m_EveningShiftProbability=baseData.m_EveningShiftProbability,
                         m_NightShiftProbability=baseData.m_NightShiftProbability};
@@ -483,7 +487,7 @@ namespace AdvancedSchoolTab
                     }
                     em.AddComponentData(c.Data,adjustment);
                 }
-                foreach(var source in sources)AddCostCorrection(school,c,source,baseline,target);
+                foreach(var source in sources)AddCostCorrection(school,c,source,baseline,target,tier);
                 c.Entry=AddGhostEntry(c.Data);
                 em.GetBuffer<InstalledUpgrade>(school).Add(new InstalledUpgrade(c.Entry,0u));
                 float factor=(float)CapacityAdjustmentPolicy.CostMultiplier(baseline,target);

@@ -5,28 +5,29 @@ namespace AdvancedSchoolTab.Core
     /// <summary>Pure policy for the nearest-school demand estimate; not an enrollment simulator.</summary>
     public static class CapacityOptimization
     {
-        public const int MinCapacity = 250, MaxCapacity = 10000, Step = 100;
+        public const int Step = CapacityAdjustmentPolicy.Step;
         public const int HeadroomPercent = 10;
 
         // Exact arithmetic (long) avoids overflow or floating point rounding at a step.
         // Keep every current student. Oversized schools cannot be optimized safely.
-        public static int? Recommend(int enrolled, int additional)
+        public static int? Recommend(int enrolled, int additional, SchoolTier tier = SchoolTier.Elementary)
         {
-            if (enrolled < 0 || enrolled > MaxCapacity || additional < 0) return null;
+            int min=CapacityAdjustmentPolicy.MinimumFor(tier),max=CapacityAdjustmentPolicy.MaximumFor(tier);
+            if (enrolled < 0 || enrolled > max || additional < 0) return null;
             long total = (long)enrolled + additional;
-            if (total > MaxCapacity) return null;
+            if (total > max) return null;
             long desired = (total * (100 + HeadroomPercent) + 99L) / 100L;
-            if (desired <= MinCapacity) return MinCapacity;
-            if (desired >= MaxCapacity) return MaxCapacity;
-            return (int)Math.Min(MaxCapacity, ((desired + Step - 1) / Step) * Step);
+            if (desired <= min) return min;
+            if (desired >= max) return max;
+            return (int)Math.Min(max, ((desired + Step - 1) / Step) * Step);
         }
 
         public static bool CanRecommend(int? enrolled, int? current, int additional,
-            bool completeWindow, out int capacity)
+            bool completeWindow, out int capacity, SchoolTier tier = SchoolTier.Elementary)
         {
             capacity = 0;
             if (!enrolled.HasValue || !current.HasValue || current.Value < 0) return false;
-            var estimate = Recommend(enrolled.Value, additional);
+            var estimate = Recommend(enrolled.Value, additional, tier);
             if (!estimate.HasValue) return false;
             // A newly loaded city (or any incomplete observation) may have missed
             // unmet demand. It is safe to offer an increase based on observed
@@ -36,12 +37,13 @@ namespace AdvancedSchoolTab.Core
             return true;
         }
 
-        public static int? RecommendLocal(int enrolled,int local)
+        public static int? RecommendLocal(int enrolled,int local,SchoolTier tier = SchoolTier.Elementary)
         {
-            if(enrolled<0||enrolled>MaxCapacity||local<0||local>MaxCapacity)return null;
-            var planned=Recommend(local,0);
+            int min=CapacityAdjustmentPolicy.MinimumFor(tier),max=CapacityAdjustmentPolicy.MaximumFor(tier);
+            if(enrolled<0||enrolled>max||local<0||local>max)return null;
+            var planned=Recommend(local,0,tier);
             if(!planned.HasValue)return null;
-            int floor=enrolled<=MinCapacity?MinCapacity:((enrolled+Step-1)/Step)*Step;
+            int floor=enrolled<=min?min:((enrolled+Step-1)/Step)*Step;
             return Math.Max(floor,planned.Value);
         }
 

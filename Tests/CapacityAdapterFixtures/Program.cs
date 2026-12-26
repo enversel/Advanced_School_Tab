@@ -149,6 +149,30 @@ static class Program
         Assert(f.System.TrySetBatch(new Dictionary<Entity,int>{{crowded,600}},true),"safe automatic recommendation accepted");
         Assert(f.NativeCapacity(crowded)==600&&f.Em.GetBuffer<Student>(crowded).Length==500,"automatic does not truncate student list");
     }
+    static void UniversityBoundsAndRestore()
+    {
+        var f=new Fixture();var p=f.Prefab(17500,4);var u=f.School(p);var other=f.School(p);
+        var low=f.School(f.Prefab(800,4));var high=f.School(f.Prefab(29950,4));
+        var lower=f.School(f.Prefab(9950,3));
+        Assert(f.System.TryAdjust(u,-1)&&f.NativeCapacity(u)==17400,"university first decrease is 100, not clamped to 10000");
+        Assert(f.System.TryAdjust(u,+1)&&f.NativeCapacity(u)==17500,"university increment restores above old cap");
+        Assert(f.System.TryAdjust(low,-1)&&f.NativeCapacity(low)==750&&!f.System.TryAdjust(low,-1),"university min endpoint");
+        Assert(f.System.TryAdjust(high,+1)&&f.NativeCapacity(high)==30000&&!f.System.TryAdjust(high,+1),"university max endpoint");
+        Assert(f.System.TryAdjust(lower,+1)&&f.NativeCapacity(lower)==10000&&!f.System.TryAdjust(lower,+1),"college max unchanged");
+        Assert(!f.System.TrySetBatch(new Dictionary<Entity,int>{{u,30001}},false),"university outside range rejected");
+        Assert(!f.System.TrySetBatch(new Dictionary<Entity,int>{{u,749}},false),"university below 750 rejected");
+        Assert(!f.System.TrySetBatch(new Dictionary<Entity,int>{{lower,20000}},true),"college cannot get university recommendation");
+        Assert(f.System.TrySetBatch(new Dictionary<Entity,int>{{u,25000}},true),"university auto target over 10000 accepted");
+        Assert(f.NativeCapacity(u)==25000&&f.RawUpkeep(u,Resource.Money)==143&&f.WorkerLimit(u)==11,"above old cap native cash and staff proportional");
+        Assert(f.NativeCapacity(other)==17500&&f.RawUpkeep(other,Resource.Money)==100,"same prefab school isolated");
+        Assert(f.Em.GetComponentData<AstCapacityOffset>(u).Offset==7500,"saved signed delta retains target above old cap");
+        var save=f.World.GetOrCreateSystemManaged<SaveGameSystem>();save.Enabled=true;
+        f.World.GetOrCreateSystemManaged<AstCapacityBeforeSave>().FixtureTick();
+        Assert(f.NativeCapacity(u)==17500&&f.RawUpkeep(u,Resource.Money)==100&&f.Em.DisabledEntities==0,"save cleans higher limits to baseline");
+        save.Enabled=false;f.Tick();
+        Assert(f.NativeCapacity(u)==25000&&f.RawUpkeep(u,Resource.Money)==143,"restore keeps university target above old cap");
+        f.System.FixtureDestroy();
+    }
     static void SaveAndRestore()
     {
         var f=new Fixture();var school=f.School(f.Prefab(1000));
@@ -274,7 +298,7 @@ static class Program
     }
     static void Main()
     {
-        IsolatedCapacityAndUpkeep();ClampAndGuard();SaveAndRestore();BatchFailClosed(false);BatchFailClosed(true);RealCashAndStaffRegression();EconomicChangesAndUsage();DisableWithEconomicAliases();
+        IsolatedCapacityAndUpkeep();ClampAndGuard();UniversityBoundsAndRestore();SaveAndRestore();BatchFailClosed(false);BatchFailClosed(true);RealCashAndStaffRegression();EconomicChangesAndUsage();DisableWithEconomicAliases();
         Console.WriteLine("AST capacity adapter fixtures: "+checks+" checks passed (explicit mock ECS/native shapes; NOT game SDK).");
     }
 }

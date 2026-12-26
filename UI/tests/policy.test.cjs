@@ -137,6 +137,22 @@ test("capacity actions enforce identity, range, independent recommendation and u
   assert.equal(p.labelWidth(l,true,false),p.editableBadgeWidth);
   assert.equal(p.labelWidth(l,true,true),p.badgeWidth);
 });
+test("university manual and automatic limits are tier-aware",()=>{
+  const u={id:"8:9",tier:4,x:.55,y:.5,students:15000,capacity:17500,baseCapacity:17500,recommendedCapacity:20000,ratio:.8,selected:false,capacityEditable:true};
+  assert.equal(p.adjustmentPayload(u,-1),"8:9|-1");
+  assert.equal(p.adjustmentPayload(u,1),"8:9|+1");
+  assert.equal(p.adjustmentPayload({...u,capacity:750},-1),null);
+  assert.equal(p.adjustmentPayload({...u,capacity:30000},1),null);
+  assert.equal(p.canOptimizeSchool(u),true);
+  assert.equal(p.canOptimizeSchool({...u,recommendedCapacity:30000}),true);
+  assert.equal(p.canOptimizeSchool({...u,recommendedCapacity:30001}),false);
+  assert.equal(p.hasRecommendation({...u,recommendedCapacity:749}),false);
+  for(const tier of [1,2,3]){
+    assert.equal(p.adjustmentPayload({...u,tier,capacity:10000},1),null);
+    assert.equal(p.hasRecommendation({...u,tier}),false);
+    assert.equal(p.adjustmentPayload({...u,tier,capacity:250},-1),null);
+  }
+});
 test("optimization panel protects map labels and picker can decluster individual schools",()=>{
   const l={id:"1:2",tier:1,x:.55,y:.5,capacity:1000,recommendedCapacity:2000,capacityEditable:true,ratio:.5,students:500,selected:false};
   const panel=p.optimizationPanelRect(2048,864,1);

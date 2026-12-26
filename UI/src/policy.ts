@@ -41,6 +41,9 @@ export function labelText(students:number|null, capacity:number|null,locale="en-
 export const badgeWidth=168, editableBadgeWidth=194, badgeHeight=64, compactSize=30, barWidth=32, barHeight=8;
 export const optimizationWidth=296, optimizationHeight=336;
 export const minCapacity=250,maxCapacity=10000,capacityStep=100;
+export function capacityBounds(tier:number): [number,number] {
+  return tier===4?[750,30000]:[minCapacity,maxCapacity];
+}
 // The backend must independently re-check id index+version, mode, capacity,
 // and recommendation at trigger dispatch. Never send a synthetic cluster id.
 export function inspectableSchool(l:Label):boolean {
@@ -52,12 +55,14 @@ export function editableSchool(l:Label):boolean {
 }
 export function adjustmentPayload(l:Label,direction:-1|1):string|null {
   if(!editableSchool(l))return null;
-  if(direction<0&&l.capacity!<=minCapacity||direction>0&&l.capacity!>=maxCapacity)return null;
+  const [min,max]=capacityBounds(l.tier);
+  if(direction<0&&l.capacity!<=min||direction>0&&l.capacity!>=max)return null;
   return l.id+"|"+(direction>0?"+1":"-1");
 }
 export function hasRecommendation(l:Label):boolean {
+  const [min,max]=capacityBounds(l.tier);
   return inspectableSchool(l)&&typeof l.recommendedCapacity==="number"&&
-    Number.isInteger(l.recommendedCapacity)&&l.recommendedCapacity>=minCapacity&&l.recommendedCapacity<=maxCapacity;
+    Number.isInteger(l.recommendedCapacity)&&l.recommendedCapacity>=min&&l.recommendedCapacity<=max;
 }
 export function canOptimizeSchool(l:Label):boolean {
   return editableSchool(l)&&hasRecommendation(l)&&typeof l.students==="number"&&

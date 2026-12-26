@@ -67,7 +67,7 @@ static class Program
         }
     }
 
-    static void TestOnDemandLifecycle()
+    static void TestOnDemandLifecycle(SchoolTier tier=SchoolTier.Elementary)
     {
         var road=E(100);var lane=E(101);var house=E(102);var household=E(103);
         var citizen=E(104);var city=E(105);var schoolEntity=E(106);
@@ -83,7 +83,7 @@ static class Program
             new Game.Buildings.PropertyRenter{m_Property=house});
         Add(citizen,new Game.Citizens.Citizen{m_BirthDay=-20},new Game.Citizens.HouseholdMember{m_Household=household});
         Add(city,new List<Game.City.CityModifier>());
-        var rows=new[]{new SchoolRow{Entity=schoolEntity,Road=road,RoadPosition=.75f,Tier=SchoolTier.Elementary,Students=0,Capacity=1000,BaseCapacity=1000}};
+        var rows=new[]{new SchoolRow{Entity=schoolEntity,Road=road,RoadPosition=.75f,Tier=tier,Students=0,Capacity=1000,BaseCapacity=1000}};
         var em=new EntityManager(data);
         using var opt=new CapacityOptimizer(em,new EntityQuery(road),default,new EntityQuery(house),default,
             new EntityQuery(citizen),new EntityQuery(E(107)),new EntityQuery(E(108)),new Game.Simulation.CitySystem(city));
@@ -99,7 +99,7 @@ static class Program
         {
             for(int i=0;i<400&&!opt.HasResult;i++)
             {opt.Tick(at+i*.001,true,rows,4000,4000,8000,0);Thread.Sleep(1);}
-            Check(opt.HasResult&&opt.Ready&&opt.Recommended[schoolEntity]==250,"one native shaped calculation ready while paused");
+            Check(opt.HasResult&&opt.Ready&&opt.Recommended[schoolEntity]==CapacityAdjustmentPolicy.MinimumFor(tier),"one native shaped calculation ready while paused");
         }
         Finish(200);
         Check(opt.CanApplyBulk&&opt.Matches("bulk",bulkSerial)&&!opt.Matches("single",bulkSerial),"bulk result has correct mode and serial");
@@ -141,6 +141,14 @@ static class Program
 
     static void Main()
     {
+        Equal(750,CapacityOptimization.Recommend(0,0,SchoolTier.University),"university minimum");
+        Equal(16500,CapacityOptimization.Recommend(15000,0,SchoolTier.University),"university recommendation above 10000");
+        Equal(30000,CapacityOptimization.Recommend(29500,0,SchoolTier.University),"university headroom cap");
+        Equal(null,CapacityOptimization.Recommend(30001,0,SchoolTier.University),"over 30000 enrollment rejected");
+        Equal(null,CapacityOptimization.Recommend(29999,2,SchoolTier.University),"over 30000 demand rejected");
+        Equal(18000,CapacityOptimization.RecommendLocal(17999,1000,SchoolTier.University),"university enrolled floor");
+        Equal(750,CapacityOptimization.RecommendLocal(0,0,SchoolTier.University),"university local floor");
+        Equal(250,CapacityOptimization.RecommendLocal(0,0,SchoolTier.College),"college unchanged");
         Equal(250,CapacityOptimization.Recommend(0,0),"zero demand lower bound");
         Equal(250,CapacityOptimization.Recommend(227,0),"exact 10% below minimum");
         Equal(300,CapacityOptimization.Recommend(228,0),"round up after minimum");
@@ -223,7 +231,7 @@ static class Program
         try {net.ToNearestSchools(schools,4000,new CancellationToken(true));Check(false,"cancellation");}
         catch(OperationCanceledException){Check(true,"cancellation");}
         TestRoutingAdapter();
-        TestOnDemandLifecycle();
+        TestOnDemandLifecycle();TestOnDemandLifecycle(SchoolTier.University);
         Console.WriteLine($"AST optimization: {checks} checks passed (mock SDK shapes for adapter, NOT game SDK).");
     }
 }

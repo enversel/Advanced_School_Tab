@@ -200,6 +200,8 @@ namespace Game.Economy
 namespace Game.Buildings
 {
     public struct School {}
+    public struct Building {public uint m_OptionMask;}
+    public struct ServiceUsage {public float m_Usage;}
     public struct Student {public Entity m_Student;}
     public struct InstalledUpgrade
     {
@@ -207,13 +209,29 @@ namespace Game.Buildings
         public InstalledUpgrade(Entity entity,uint mask){m_Upgrade=entity;m_OptionMask=mask;}
     }
     public enum BuildingOption {Inactive=1}
-    public static class BuildingUtils {public static bool CheckOption(InstalledUpgrade upgrade,BuildingOption option)=>(upgrade.m_OptionMask&(1u<<(int)option))!=0;}
+    public static class BuildingUtils {
+        public static bool CheckOption(InstalledUpgrade upgrade,BuildingOption option)=>(upgrade.m_OptionMask&(1u<<(int)option))!=0;
+        public static bool CheckOption(Building b,BuildingOption option)=>(b.m_OptionMask&(1u<<(int)option))!=0;
+    }
 }
 namespace Game.Prefabs
 {
     using Game.Buildings;
     using Game.Economy;
     public struct PrefabRef {public Entity m_Prefab;}
+    public struct PrefabData {public int m_Index;}
+    public struct WorkplaceData {
+        public int m_MaxWorkers,m_MinimumWorkersLimit;
+        public float m_EveningShiftProbability,m_NightShiftProbability;
+        public void Combine(WorkplaceData other){
+            int previous=m_MaxWorkers;
+            m_MaxWorkers+=other.m_MaxWorkers;m_MinimumWorkersLimit+=other.m_MinimumWorkersLimit;
+            if(m_MaxWorkers>0){float weight=previous/m_MaxWorkers;
+                m_EveningShiftProbability=other.m_EveningShiftProbability+(m_EveningShiftProbability-other.m_EveningShiftProbability)*weight;
+                m_NightShiftProbability=other.m_NightShiftProbability+(m_NightShiftProbability-other.m_NightShiftProbability)*weight;
+            }
+        }
+    }
     public struct SchoolData
     {
         public int m_StudentCapacity,m_EducationLevel;
@@ -221,12 +239,25 @@ namespace Game.Prefabs
         public int m_StudentHealth,m_StudentWellbeing;
         public void Combine(SchoolData extra){m_StudentCapacity+=extra.m_StudentCapacity;m_EducationLevel=Math.Max(m_EducationLevel,extra.m_EducationLevel);m_GraduationModifier+=extra.m_GraduationModifier;m_StudentHealth+=extra.m_StudentHealth;m_StudentWellbeing+=extra.m_StudentWellbeing;}
     }
-    public struct ServiceUpkeepData {public ResourceStack m_Upkeep;}
+    public struct ServiceUpkeepData {public ResourceStack m_Upkeep;public bool m_ScaleWithUsage;}
     public struct UpkeepModifierData {public Resource m_Resource;public float m_Multiplier;}
     public static class UpgradeUtils
     {
         // Sums base + active extension data including the data-only disabled
         // entity when directly addressed. Real disabled ECS lookup is unverified.
+        public static bool TryGetCombinedComponent(EntityManager em,Entity school,Entity prefab,out WorkplaceData combined)
+        {
+            combined=default;
+            if(!em.HasComponent<WorkplaceData>(prefab))return false;
+            combined=em.GetComponentData<WorkplaceData>(prefab);
+            if(em.HasBuffer<InstalledUpgrade>(school))foreach(var e in em.GetBuffer<InstalledUpgrade>(school))
+            {
+                if(BuildingUtils.CheckOption(e,BuildingOption.Inactive))continue;
+                var data=em.GetComponentData<PrefabRef>(e.m_Upgrade).m_Prefab;
+                if(em.HasComponent<WorkplaceData>(data))combined.Combine(em.GetComponentData<WorkplaceData>(data));
+            }
+            return true;
+        }
         public static bool TryGetCombinedComponent(EntityManager em,Entity school,Entity prefab,out SchoolData combined)
         {
             combined=default;
@@ -239,10 +270,36 @@ namespace Game.Prefabs
                 if(!em.HasComponent<PrefabRef>(entry.m_Upgrade))return false;
                 var data=em.GetComponentData<PrefabRef>(entry.m_Upgrade).m_Prefab;
                 if(em.HasComponent<SchoolData>(data))combined.Combine(em.GetComponentData<SchoolData>(data));
-                if(em.HasComponent<Disabled>(entry.m_Upgrade)&&em.RejectCapacityFor==school)
+                if(em.HasComponent<SchoolData>(data)&&em.HasComponent<Disabled>(entry.m_Upgrade)&&em.RejectCapacityFor==school)
                     combined.m_StudentCapacity++; // Deliberate incompatible readback.
             }
             return true;
+        }
+    }
+}
+namespace Game.Companies {public struct WorkProvider {public int m_MaxWorkers;} public struct Employee {public Entity m_Worker;}}
+namespace Game.City
+{
+    using Game.Buildings;using Game.Common;using Game.Prefabs;
+    public static class CityUtils
+    {
+        public static int GetCityServiceWorkplaceMaxWorkers(Entity school,ref ComponentLookup<PrefabRef> refs,
+            ref BufferLookup<InstalledUpgrade> installed,ref ComponentLookup<Deleted> deleted,
+            ref ComponentLookup<WorkplaceData> workplace,ref ComponentLookup<SchoolData> schools,ref BufferLookup<Student> students)
+        {
+            if(deleted.HasComponent(school))return 0;
+            var prefab=refs[school].m_Prefab;
+            if(!workplace.HasComponent(prefab))return 0;
+            var data=workplace[prefab];int max=data.m_MaxWorkers;
+            if(!installed.HasBuffer(school))return max;
+            int min=data.m_MinimumWorkersLimit!=0?data.m_MinimumWorkersLimit:max;
+            foreach(var u in installed[school]){
+                if(!refs.HasComponent(u.m_Upgrade)||deleted.HasComponent(u.m_Upgrade))continue;
+                var p=refs[u.m_Upgrade].m_Prefab;
+                if(workplace.HasComponent(p)){max+=workplace[p].m_MaxWorkers;min+=workplace[p].m_MinimumWorkersLimit;}
+            }
+            if(schools.HasComponent(prefab))max=Math.Max(min,(int)(max*Math.Clamp(students[school].Length/(float)schools[prefab].m_StudentCapacity,0,1)));
+            return max;
         }
     }
 }
@@ -253,6 +310,27 @@ namespace Game.Simulation
     using Game.Economy;
     public static class CityServiceUpkeepSystem
     {
+        // Native budget consumes the combined raw amounts (not the multipliers).
+        public static void GetUpkeepWithUsageScale(Unity.Collections.NativeList<ServiceUpkeepData> list,
+            BufferLookup<ServiceUpkeepData> data,BufferLookup<InstalledUpgrade> installed,
+            ComponentLookup<PrefabRef> refs,ComponentLookup<ServiceUsage> usage,Entity school,Entity prefab,bool disabled)
+        {
+            var sum=new Dictionary<(Resource,bool),int>();
+            void Add(Entity instance,Entity p,bool inactive){
+                if(!data.HasBuffer(p))return;
+                if(installed.Manager.RejectUpkeepFor==school&&installed.Manager.HasComponent<Disabled>(p))return;
+                foreach(var item in data[p]){
+                    int amount=item.m_Upkeep.m_Amount;
+                    if(inactive){if(item.m_Upkeep.m_Resource!=Resource.Money||disabled)continue;amount=(amount+5)/10;}
+                    if(item.m_ScaleWithUsage&&usage.HasComponent(instance))amount=(int)(amount*usage[instance].m_Usage);
+                    var key=(item.m_Upkeep.m_Resource,item.m_ScaleWithUsage);sum[key]=sum.GetValueOrDefault(key)+amount;
+                }
+            }
+            Add(school,prefab,false);
+            if(installed.HasBuffer(school))foreach(var u in installed[school])
+                Add(u.m_Upgrade,refs[u.m_Upgrade].m_Prefab,BuildingUtils.CheckOption(u,BuildingOption.Inactive));
+            foreach(var v in sum)list.Add(new ServiceUpkeepData{m_ScaleWithUsage=v.Key.Item2,m_Upkeep=new ResourceStack{m_Resource=v.Key.Item1,m_Amount=v.Value}});
+        }
         // Model the product of active per-resource extension modifiers. This
         // assumes the intended native semantics; it is not the game's code.
         public static void GetUpkeepModifierData(Unity.Collections.NativeList<UpkeepModifierData> list,

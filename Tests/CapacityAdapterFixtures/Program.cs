@@ -5,6 +5,8 @@ using AdvancedSchoolTab;
 using Colossal.Serialization.Entities;
 using Game;
 using Game.Buildings;
+using Game.Companies;
+using Game.City;
 using Game.Economy;
 using Game.Prefabs;
 using Game.Serialization;
@@ -39,6 +41,8 @@ static class Program
         {
             var prefab=Em.CreateEntity();
             Em.AddComponentData(prefab,new SchoolData{m_StudentCapacity=capacity,m_EducationLevel=education});
+            Em.AddComponentData(prefab,new PrefabData{m_Index=prefab.Index});
+            Em.AddComponentData(prefab,new WorkplaceData{m_MaxWorkers=16,m_MinimumWorkersLimit=8,m_EveningShiftProbability=.25f,m_NightShiftProbability=.125f});
             Em.AddBuffer<ServiceUpkeepData>(prefab).Add(new ServiceUpkeepData{m_Upkeep=new ResourceStack{m_Resource=Resource.Money,m_Amount=100}});
             return prefab;
         }
@@ -46,6 +50,8 @@ static class Program
         {
             var school=Em.CreateEntity();
             Em.AddComponentData(school,new School());
+            Em.AddComponentData(school,new Building());
+            Em.AddComponentData(school,new WorkProvider{m_MaxWorkers=16});
             Em.AddComponentData(school,new PrefabRef{m_Prefab=prefab});
             var students=Em.AddBuffer<Student>(school);
             for(var i=0;i<enrolled;i++)students.Add(new Student{m_Student=Em.CreateEntity()});
@@ -69,7 +75,7 @@ static class Program
         }
         public int NativeCapacity(Entity school)
         {
-            if(!UpgradeUtils.TryGetCombinedComponent(Em,school,Em.GetComponentData<PrefabRef>(school).m_Prefab,out var data))
+            if(!UpgradeUtils.TryGetCombinedComponent(Em,school,Em.GetComponentData<PrefabRef>(school).m_Prefab,out SchoolData data))
                 throw new Exception("native mock capacity read failed");
             return data.m_StudentCapacity;
         }
@@ -79,6 +85,14 @@ static class Program
             CityServiceUpkeepSystem.GetUpkeepModifierData(list,new BufferLookup<InstalledUpgrade>(Em),new ComponentLookup<PrefabRef>(Em),new BufferLookup<UpkeepModifierData>(Em),school);
             return list.Where(x=>x.m_Resource==resource).Select(x=>x.m_Multiplier).DefaultIfEmpty(1).Single();
         }
+        public int RawUpkeep(Entity school,Resource resource)
+        {
+            using var list=new NativeList<ServiceUpkeepData>(Allocator.Temp);
+            CityServiceUpkeepSystem.GetUpkeepWithUsageScale(list,new BufferLookup<ServiceUpkeepData>(Em),new BufferLookup<InstalledUpgrade>(Em),
+                new ComponentLookup<PrefabRef>(Em),new ComponentLookup<ServiceUsage>(Em),school,Em.GetComponentData<PrefabRef>(school).m_Prefab,false);
+            return list.Where(x=>x.m_Upkeep.m_Resource==resource).Sum(x=>x.m_Upkeep.m_Amount);
+        }
+        public int WorkerLimit(Entity school)=>Em.GetComponentData<WorkProvider>(school).m_MaxWorkers;
         public void Tick(){UnityEngine.Time.realtimeSinceStartupAsDouble+=1;System.FixtureTick();}
     }
 
@@ -103,11 +117,16 @@ static class Program
         Assert(f.NativeCapacity(other)==1000,"shared-prefab other school unchanged");
         Assert(f.Em.GetComponentData<SchoolData>(basePrefab).m_StudentCapacity==1000,"shared prefab unchanged");
         Assert(f.Em.GetComponentData<AstCapacityOffset>(school).Offset==100,"base-relative offset saved");
-        Near(f.NativeUpkeep(school,Resource.Money),.8f*1600f/1500,"money adjustment preserves previous factor");
-        Near(f.NativeUpkeep(school,Resource.Food),.8f*1600f/1500,"active extension resource factor");
+        Near(f.NativeUpkeep(school,Resource.Money),.8f,"vanilla modifier unchanged, never double-scale");
+        Near(f.NativeUpkeep(school,Resource.Food),.8f,"active extension resource modifier unchanged");
+        Assert(Math.Abs(f.RawUpkeep(school,Resource.Money)-224)<=2,"raw money includes base + active + inactive and changes proportionally");
+        Assert(f.RawUpkeep(school,Resource.Food)==53,"raw active resource upkeep changes proportionally");
+        Assert(f.RawUpkeep(other,Resource.Money)==100,"neighbor raw cash intact");
+        Assert(f.WorkerLimit(school)==26,"native minimum staff count scales");
+
         Near(f.NativeUpkeep(other,Resource.Money),1,"other school upkeep unchanged");
-        Assert(f.Em.DisabledEntities==2,"one data + one entry ghost");
-        Assert(f.Em.GetBuffer<InstalledUpgrade>(school).Length==3,"real upgrades retained plus one correction");
+        Assert(f.Em.DisabledEntities==8,"one capacity pair and per-source cost pairs");
+        Assert(f.Em.GetBuffer<InstalledUpgrade>(school).Length==6,"real upgrades and separate cost aliases retained");
         Assert(f.System.TryGetState(school,out var state)&&state.Enrolled==120&&state.Baseline==1500&&state.Effective==1600,"readback through real adapter");
         Assert(f.System.TryAdjust(school,-1)&&f.NativeCapacity(school)==1500,"return to native baseline");
         Assert(!f.Em.HasComponent<AstCapacityOffset>(school)&&f.Em.DisabledEntities==0,"no offset/ghost remains at baseline");
@@ -148,11 +167,11 @@ static class Program
         Assert(f.NativeCapacity(school)==1000&&!f.System.Ready,"save mode exposes native baseline and blocks writes");
         f.Tick();Assert(f.Em.DisabledEntities==0&&!f.System.TryAdjust(school,+1),"do not reattach while saving");
         save.Enabled=false;f.Tick();
-        Assert(f.NativeCapacity(school)==1100&&f.Em.DisabledEntities==2&&f.System.Ready,"save complete restores correction");
+        Assert(f.NativeCapacity(school)==1100&&f.Em.DisabledEntities==4&&f.System.Ready,"save complete restores correction");
         f.System.FixturePreload();
         Assert(f.NativeCapacity(school)==1000&&f.Em.DisabledEntities==0,"city preload detaches all ghosts");
         f.System.FixtureLoaded();f.Tick();
-        Assert(f.NativeCapacity(school)==1100&&f.Em.DisabledEntities==2,"city load restores persisted offset");
+        Assert(f.NativeCapacity(school)==1100&&f.Em.DisabledEntities==4,"city load restores persisted offset");
         var shop=f.World.GetOrCreateSystemManaged<ToolSystem>();
         shop.activeTool=new ObjectToolSystem{isUpgradeMode=true};
         f.Tick();
@@ -161,6 +180,7 @@ static class Program
         f.Tick();Assert(f.NativeCapacity(school)==1100&&f.System.Ready,"editing complete reattaches correction");
         f.System.FixtureDestroy();
         Assert(f.NativeCapacity(school)==1000&&f.Em.DisabledEntities==0,"system destroy removes ghosts");
+        Assert(f.RawUpkeep(school,Resource.Money)==100&&f.WorkerLimit(school)==16,"baseline native upkeep and staffing restored");
     }
     static void BatchFailClosed(bool upkeep)
     {
@@ -178,9 +198,44 @@ static class Program
         Assert(!f.System.TryAdjust(a,+1),"fail-closed blocks later mutations");
     }
 
+    static void RealCashAndStaffRegression()
+    {
+        var f=new Fixture();var p=f.Prefab(2000);var a=f.School(p,0,true);var b=f.School(p,0,true);
+        f.Em.SetComponentData(p,new WorkplaceData{m_MaxWorkers=15,m_MinimumWorkersLimit=15});
+        f.Em.GetBuffer<ServiceUpkeepData>(p)[0]=new ServiceUpkeepData{m_Upkeep=new ResourceStack{m_Resource=Resource.Money,m_Amount=15607}};
+        var staff=f.Em.AddBuffer<Employee>(a);
+        for(int i=0;i<15;i++)staff.Add(new Employee{m_Worker=f.Em.CreateEntity()});
+        Assert(f.System.TrySetBatch(new Dictionary<Entity,int>{{a,250}},false),"250 seats applied");
+        Assert(staff.Length==15,"existing employees are not directly removed; native labor simulation handles departures");
+        var alias=f.Em.GetBuffer<InstalledUpgrade>(a).Select(x=>f.Em.GetComponentData<PrefabRef>(x.m_Upgrade).m_Prefab)
+            .Single(x=>f.Em.HasBuffer<ServiceUpkeepData>(x));
+        Assert(f.Em.GetComponentData<PrefabData>(alias).m_Index==f.Em.GetComponentData<PrefabData>(p).m_Index,"cash alias has original display identity");
+        Assert(f.Em.HasComponent<Disabled>(alias)&&!f.Em.HasComponent<SchoolData>(alias),"cash alias cannot count as a school");
+        Assert(f.RawUpkeep(a,Resource.Money)==1951,"cash uses scaled raw upkeep, not the modifier");
+        Assert(f.RawUpkeep(b,Resource.Money)==15607,"untouched identical school unchanged");
+        Assert(f.WorkerLimit(a)==2,"staff minimum 15 to 2");
+        Assert(f.System.TrySetBatch(new Dictionary<Entity,int>{{a,3000}},true),"3000 optimization applies same adapter");
+        Assert(f.RawUpkeep(a,Resource.Money)==23411&&f.WorkerLimit(a)==23,"cash and staffing increase from baseline rather than compounding");
+        Assert(f.System.TrySetBatch(new Dictionary<Entity,int>{{a,2000}},false),"baseline reset");
+        Assert(f.RawUpkeep(a,Resource.Money)==15607&&f.WorkerLimit(a)==15,"reset restores raw costs and staff");
+    }
+    static void EconomicChangesAndUsage()
+    {
+        var f=new Fixture();var p=f.Prefab(1000);var a=f.School(p);
+        f.Em.AddComponentData(a,new ServiceUsage{m_Usage=.5f});
+        f.Em.GetBuffer<ServiceUpkeepData>(p).Add(new ServiceUpkeepData{m_ScaleWithUsage=true,m_Upkeep=new ResourceStack{m_Resource=Resource.Food,m_Amount=80}});
+        Assert(f.System.TrySetBatch(new Dictionary<Entity,int>{{a,500}},false),"usage-dependent correction installs");
+        Assert(f.RawUpkeep(a,Resource.Food)==20,"50% service usage and 50% capacity apply once each");
+        f.Em.SetComponentData(a,new ServiceUsage{m_Usage=.75f});f.Tick();
+        Assert(f.RawUpkeep(a,Resource.Food)==30,"usage change updates alias without reapplying capacity");
+        f.Em.GetBuffer<ServiceUpkeepData>(p)[0]=new ServiceUpkeepData{m_Upkeep=new ResourceStack{m_Resource=Resource.Money,m_Amount=300}};
+        f.Tick();Assert(f.RawUpkeep(a,Resource.Money)==150,"native base cost change rebuilds raw correction");
+        Assert(f.NativeCapacity(a)==500,"capacity stable after economics update");
+        f.System.FixturePreload();Assert(f.RawUpkeep(a,Resource.Money)==300&&f.Em.DisabledEntities==0,"all aliases detached at preload");
+    }
     static void Main()
     {
-        IsolatedCapacityAndUpkeep();ClampAndGuard();SaveAndRestore();BatchFailClosed(false);BatchFailClosed(true);
+        IsolatedCapacityAndUpkeep();ClampAndGuard();SaveAndRestore();BatchFailClosed(false);BatchFailClosed(true);RealCashAndStaffRegression();EconomicChangesAndUsage();
         Console.WriteLine("AST capacity adapter fixtures: "+checks+" checks passed (explicit mock ECS/native shapes; NOT game SDK).");
     }
 }

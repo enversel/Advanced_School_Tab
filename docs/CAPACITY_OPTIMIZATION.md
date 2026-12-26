@@ -9,7 +9,7 @@
 ## 실제 게임 API 분석 (1.7.0f1 설치본 Game.dll 읽기 전용 메타데이터)
 - `Game.Buildings.School`에는 인스턴스 정원 필드가 없다. `Game.Prefabs.SchoolData.m_StudentCapacity`는 공유 프리팹 정원. 모든 학교에 영향을 주는 공유 프리팹 수정 금지.
 - `Game.Buildings.InstalledUpgrade.m_Upgrade/m_OptionMask`, `PrefabRef.m_Prefab`, `UpgradeUtils.TryGetCombinedComponent/CombineStats`를 확인. 정원은 `SchoolData.Combine`에서 부호 있는 정수 덧셈, 나머지 필드는 합산/교육 단계 최대값이다.
-- `CityServiceUpkeepSystem.GetUpkeepModifierData`는 설치 업그레이드의 `UpkeepModifierData`를 합성한다. `m_Resource/m_Multiplier`로 게임의 유지비 항목 자체에 비례 배율 적용. 인건비 등 게임이 별도로 계산하는 비용은 별도이며 유틸리티 소비/건설비는 손대지 않음.
+- 실기 재검증에서 기존 `UpkeepModifierData`가 게임 현금 정비비·교육 예산에 반영되지 않는 것을 확인했다. 실제 `ServiceUpkeepData` 원본 금액 차분과 `WorkplaceData` 정원/최소 고용 차분을 사용하는 시험 구현으로 교체한다. 게임 자체 직원 채용·해고와 임금 산정은 유지하며, 실제 고용 인원의 변화는 시뮬레이션 시간이 필요하다. [경제 경로 재검증](ECONOMICS_VALIDATION.md).
 - `UpgradesSection.OnProcess`는 설치 업그레이드 프리팹의 `UIObjectData`가 있을 때만 목록에 추가하므로 데이터 전용 보정 엔티티는 일반 건설/Upgrade UI에 광고하지 않는다.
 - `InstalledUpgrade`는 런타임 버퍼이고 `Game.Serialization.InstalledUpgradeSystem`이 실제 업그레이드의 Owner 등을 사용해 로드 시 복구한다. 보정 엔티티는 실제 건물, Owner, ServiceUpgrade, UIObjectData, PrefabData 없이 Disabled로 생성하고 저장 전에 분리/파괴한다. 학교 본체와 원본 PrefabRef는 변경하지 않는다. 직렬화는 학교에 부착한 정수 오프셋 ISerializable 컴포넌트만. 게임 SerializerSystem.SetDirty 및 BeginPrefabSerializationSystem 이전 훅 사용. 저장 종료 후 재생성. 이전·철거·업그레이드 도구 활성 중에는 임시 보정을 분리하고 종료 시 다시 적용한다. 다른 세이브로 넘어가기 전과 모드 종료에도 정리. 복사본 세이브에서 실제 확인 필요.
 - 현재 재학생은 `Game.Citizens.Student`, 학교 Student 버퍼로 파악 가능. `HasSchoolSeeker.m_Seeker` → `SchoolSeeker.m_Level`로 실제 입학 탐색자를 관찰한다. 다만 짧게 존재하는 검색 엔티티만 사용하면 일시정지·이미 배치된 학생·만석으로 검색이 끝난 시민을 놓친다. 1차 실게임 로그에서 12분 동안 관측 탐색자 0명, 부분 결과 34/43개 학교가 반복됨. 후속 수정은 교육 정보 패널의 네이티브 `UpdateEligibilityJob` 조건 및 입학 확률을 이용한 거주 시민 수요 스냅샷으로 전환하고, 실제 학생 거주지도 함께 배분한다. 이는 정확한 대기명단 또는 실제 통학 경로 재현이 아닌 계획용 추정치다.
@@ -30,14 +30,14 @@
 ## 후보 검증 결과
 
 - 기존 Core (99), 기존 도로/설정 adapter fixture (26), 현지화 mock (1,548), 최적화 Core/adapter fixture (282), capacity adapter fixture (58) 및 UI (37) 테스트. 모형 ECS/SDK는 실제 게임 바이너리와 런타임 검증을 대체하지 않는다.
-- TypeScript 타입 검사 및 production UI bundle 통과. 1차 Windows SDK 빌드 및 게임 내 수동 정원/유지비·저장/불러오기 통과(사용자 테스트). 후속 수요 계산/최적화 UI 후보의 Windows SDK 및 실제 게임 검증은 아직 필요. PDX는 기존 0.1.0으로 유지한다.
+- TypeScript 타입 검사 및 production UI bundle 통과. 1차 Windows SDK 빌드 및 게임 내 수동 정원·저장/불러오기 통과(사용자 테스트). 유지비의 실제 반영은 후속 실기에서 실패해 수정 후보를 재검증한다. 후속 수요 계산/최적화 UI 후보의 Windows SDK 및 실제 게임 검증은 아직 필요. PDX는 기존 0.1.0으로 유지한다.
 - 기존 8,192 simulation frames 대기 방식은 폐기. 네이티브 적합 인구 스냅샷을 프레임 분할로 수집하므로 일시정지 중에도 계산 가능. 불완전 수요·상한 초과 학교는 안전하지 않은 변경을 적용하지 않고 사유를 표시.
 - 개별 학교 마우스 오버 판정은 실제 학교 위치와 옥상 라벨의 화면 투영을 이용한 제한된 영역이다(전체 건물 mesh raycast 아님). 포인터가 게임 UI를 가리지 않도록 클릭 영역과 입력 전달은 반드시 인게임에서 확인.
 
 ### 후속 UI (컴팩트 라벨 · 기본 커서 유지)
 - 개별 라벨 최소 194rem, 일반/통합 라벨 최소 168rem. 이름/인원 텍스트 추정 길이에 따라 각각 150%까지 확대, 끝에는 말줄임. 높이 64rem, 개별 +/- 버튼 22rem. 기존 그룹 조건은 유지하며 통합 라벨은 조작 버튼을 생성하지 않는다.
 - 1차 게임 검증에서 웃는 화살표가 네이티브 커서를 대체하지 못하고 따라다니는 현상 확인. 사용자 요청에 따라 인공 커서와 관련 이미지 코드를 제거하고 분홍색 개별 최적화 토글로 변경.
-- 1차 실제 게임 테스트: 수동 ±100/정원 범위/유지비 비례, 그룹 라벨 조정 버튼 미표시, 저장·다시 불러오기 통과. 전체 최적화와 실제 수요 기반 추천은 후속 후보로 재검증 필요.
+- 1차 실제 게임 테스트: 수동 ±100/정원 범위, 그룹 라벨 조정 버튼 미표시, 저장·다시 불러오기 통과. 전체 최적화와 실제 수요 기반 추천은 후속 후보로 재검증 필요.
 
 ### 후속: 요청 시에만 계산하는 최적화 세션
 - 교육 정보 탭을 열어 둔 것만으로는 최적화용 시민/도로 스냅샷과 배분 작업을 시작하지 않는다. 학교 라벨과 기존 접근성 표시용 데이터는 별도로 갱신한다.

@@ -5,6 +5,8 @@ using Colossal.Serialization.Entities;
 using Game;
 using Game.Buildings;
 using Game.Common;
+using Game.Companies;
+using Game.City;
 using Game.Economy;
 using Game.Prefabs;
 using Game.Serialization;
@@ -41,8 +43,8 @@ namespace AdvancedSchoolTab
     }
 
     // The native jobs combine the school's shared SchoolData with per-instance
-    // InstalledUpgrade entries. A data-only hidden correction is the same native
-    // path for admissions, labels and upkeep; no shared prefab mutation, student
+    // InstalledUpgrade entries. Disabled per-instance data-only corrections are
+    // consumed by admissions, cash budget and workforce; no shared prefab mutation, student
     // transfer, economy credit, patch of a Burst job, or replacement of a school.
     public sealed partial class AstCapacitySystem : GameSystemBase
     {
@@ -52,6 +54,28 @@ namespace AdvancedSchoolTab
             internal int Baseline, Effective, Delta;
             internal bool AddedBuffer;
             internal Resource[] Resources;
+            internal EconomicSource[] Sources;
+            internal readonly List<CostCorrection> Costs=new List<CostCorrection>();
+            internal bool Owns(Entity e) => e==Entry||Costs.Any(x=>x.Entry==e);
+        }
+        private sealed class EconomicSource
+        {
+            internal Entity Instance, Prefab;
+            internal uint Mask;
+            internal ServiceUpkeepData[] Upkeeps;
+            internal bool HasWorkplace, HasUsage;
+            internal WorkplaceData Workplace;
+            internal ServiceUsage Usage;
+            internal bool Same(EconomicSource other)
+                => Instance==other.Instance&&Prefab==other.Prefab&&Mask==other.Mask&&
+                   HasWorkplace==other.HasWorkplace&&(!HasWorkplace||Workplace.Equals(other.Workplace))&&
+                   HasUsage==other.HasUsage&&Upkeeps.SequenceEqual(other.Upkeeps);
+        }
+        private sealed class CostCorrection
+        {
+            internal Entity Entry, Data, Source;
+            internal uint Mask;
+            internal bool HasUsage;
         }
         private readonly Dictionary<Entity,Correction> corrections=new Dictionary<Entity,Correction>();
         private EntityQuery overrides;
@@ -121,8 +145,12 @@ namespace AdvancedSchoolTab
                         int target=CapacityAdjustmentPolicy.Effective(baseline,offset);
                         if(target==baseline){Detach(school);continue;}
                         if(corrections.TryGetValue(school,out var current)&&current.Baseline==baseline&&
-                            current.Effective==target&&current.Resources.SequenceEqual(resources)&&IsAttached(school,current))
+                            current.Effective==target&&current.Resources.SequenceEqual(resources)&&IsAttached(school,current)&&
+                            TryEconomicSources(school,out var currentSources)&&SameSources(current.Sources,currentSources))
+                        {
+                            RefreshUsage(current,currentSources);
                             continue;
+                        }
                         if(!Install(school,baseline,target,resources)) {Fail("restore of capacity correction failed");break;}
                     }
             }
@@ -148,9 +176,16 @@ namespace AdvancedSchoolTab
         private bool IsAttached(Entity school,Correction c)
         {
             if(!ValidEntity(c.Entry)||!ValidEntity(c.Data)||!EntityManager.HasBuffer<InstalledUpgrade>(school))return false;
-            foreach(var upgrade in EntityManager.GetBuffer<InstalledUpgrade>(school,true))
-                if(upgrade.m_Upgrade==c.Entry)return upgrade.m_OptionMask==0u;
-            return false;
+            var installed=EntityManager.GetBuffer<InstalledUpgrade>(school,true);
+            bool Has(Entity entity,uint mask)
+            {
+                foreach(var x in installed)if(x.m_Upgrade==entity&&x.m_OptionMask==mask)return true;
+                return false;
+            }
+            if(!Has(c.Entry,0u))return false;
+            foreach(var cost in c.Costs)
+                if(!ValidEntity(cost.Entry)||!ValidEntity(cost.Data)||!Has(cost.Entry,cost.Mask))return false;
+            return true;
         }
         private void AddUpkeepResources(Entity prefab,HashSet<Resource> resources)
         {
@@ -175,7 +210,7 @@ namespace AdvancedSchoolTab
             if(em.HasBuffer<InstalledUpgrade>(school))
                 foreach(var upgrade in em.GetBuffer<InstalledUpgrade>(school,true))
                 {
-                    if(maintained!=null&&upgrade.m_Upgrade==maintained.Entry)continue;
+                    if(maintained!=null&&maintained.Owns(upgrade.m_Upgrade))continue;
                     if(!ValidEntity(upgrade.m_Upgrade)||!em.HasComponent<PrefabRef>(upgrade.m_Upgrade))return false;
                     // Same inactive option bit the native UpgradeUtils uses.
                     if(BuildingUtils.CheckOption(upgrade,BuildingOption.Inactive))continue;
@@ -256,35 +291,149 @@ namespace AdvancedSchoolTab
             if(em.HasComponent<AstCapacityOffset>(school))em.SetComponentData(school,data);
             else em.AddComponentData(school,data);
         }
-        private Dictionary<Resource,float> ReadModifiers(Entity school)
+        // CityServiceBudgetJob and UpkeepSection read ServiceUpkeepData (cash),
+        // not UpkeepModifierData. The latter only affects resource consumption and
+        // non-money display. Add signed native data per original cost line instead.
+        private bool TryEconomicSources(Entity school,out EconomicSource[] result)
         {
-            var result=new Dictionary<Resource,float>();
-            using(var list=new NativeList<UpkeepModifierData>(Allocator.Temp))
+            result=Array.Empty<EconomicSource>();
+            if(!ValidSchool(school))return false;
+            var em=EntityManager;
+            var sources=new List<EconomicSource>();
+            bool Add(Entity instance,Entity prefab,uint mask)
             {
-                CityServiceUpkeepSystem.GetUpkeepModifierData(list,GetBufferLookup<InstalledUpgrade>(true),
-                    GetComponentLookup<PrefabRef>(true),GetBufferLookup<UpkeepModifierData>(true),school);
-                foreach(var modifier in list)result[modifier.m_Resource]=modifier.m_Multiplier;
+                if(!ValidEntity(prefab))return false;
+                var upkeeps=new List<ServiceUpkeepData>();
+                if(em.HasBuffer<ServiceUpkeepData>(prefab))
+                    foreach(var item in em.GetBuffer<ServiceUpkeepData>(prefab,true))upkeeps.Add(item);
+                var data=new EconomicSource {Instance=instance,Prefab=prefab,Mask=mask,
+                    Upkeeps=upkeeps.ToArray(),
+                    HasWorkplace=em.HasComponent<WorkplaceData>(prefab),HasUsage=em.HasComponent<ServiceUsage>(instance)};
+                if(data.HasWorkplace)data.Workplace=em.GetComponentData<WorkplaceData>(prefab);
+                if(data.HasUsage)data.Usage=em.GetComponentData<ServiceUsage>(instance);
+                sources.Add(data);
+                return true;
+            }
+            var main=em.GetComponentData<PrefabRef>(school).m_Prefab;
+            if(!Add(school,main,0u))return false;
+            corrections.TryGetValue(school,out var maintained);
+            if(em.HasBuffer<InstalledUpgrade>(school))
+                foreach(var upgrade in em.GetBuffer<InstalledUpgrade>(school,true))
+                {
+                    if(maintained!=null&&maintained.Owns(upgrade.m_Upgrade))continue;
+                    if(!ValidEntity(upgrade.m_Upgrade)||!em.HasComponent<PrefabRef>(upgrade.m_Upgrade))return false;
+                    if(!Add(upgrade.m_Upgrade,em.GetComponentData<PrefabRef>(upgrade.m_Upgrade).m_Prefab,upgrade.m_OptionMask))return false;
+                }
+            result=sources.ToArray();
+            return true;
+        }
+        private static bool SameSources(EconomicSource[] a,EconomicSource[] b)
+            => a!=null&&b!=null&&a.Length==b.Length&&a.Zip(b,(x,y)=>x.Same(y)).All(x=>x);
+        private void RefreshUsage(Correction correction,EconomicSource[] sources)
+        {
+            var em=EntityManager;
+            foreach(var cost in correction.Costs)
+                if(cost.HasUsage)
+                {
+                    var source=sources.First(x=>x.Instance==cost.Source);
+                    if(!em.GetComponentData<ServiceUsage>(cost.Entry).Equals(source.Usage))
+                        em.SetComponentData(cost.Entry,source.Usage);
+                }
+        }
+        private Dictionary<(Resource,bool),long> ReadNativeUpkeeps(Entity school)
+        {
+            var result=new Dictionary<(Resource,bool),long>();
+            var em=EntityManager;
+            var prefab=em.GetComponentData<PrefabRef>(school).m_Prefab;
+            bool inactive=em.HasComponent<Building>(school)&&BuildingUtils.CheckOption(em.GetComponentData<Building>(school),BuildingOption.Inactive);
+            using(var list=new NativeList<ServiceUpkeepData>(Allocator.Temp))
+            {
+                CityServiceUpkeepSystem.GetUpkeepWithUsageScale(list,GetBufferLookup<ServiceUpkeepData>(true),
+                    GetBufferLookup<InstalledUpgrade>(true),GetComponentLookup<PrefabRef>(true),
+                    GetComponentLookup<ServiceUsage>(true),school,prefab,inactive);
+                foreach(var item in list)
+                {
+                    var key=(item.m_Upkeep.m_Resource,item.m_ScaleWithUsage);
+                    result.TryGetValue(key,out long count);
+                    result[key]=count+item.m_Upkeep.m_Amount;
+                }
             }
             return result;
         }
-        private bool NativeMatches(Entity school,int target,Resource[] resources,
-            Dictionary<Resource,float> previous,float scale,SchoolData original)
+        private int? NativeWorkers(Entity school)
+        {
+            var em=EntityManager;
+            if(!ValidSchool(school)||!em.HasComponent<WorkProvider>(school)||!em.HasBuffer<Student>(school))return null;
+            var refs=GetComponentLookup<PrefabRef>(true);
+            var upgrades=GetBufferLookup<InstalledUpgrade>(true);
+            var deleted=GetComponentLookup<Deleted>(true);
+            var workplaces=GetComponentLookup<WorkplaceData>(true);
+            var schools=GetComponentLookup<SchoolData>(true);
+            var students=GetBufferLookup<Student>(true);
+            return CityUtils.GetCityServiceWorkplaceMaxWorkers(school,ref refs,ref upgrades,ref deleted,ref workplaces,ref schools,ref students);
+        }
+        private void RefreshWorkers(Entity school)
+        {
+            int? max=NativeWorkers(school);
+            if(!max.HasValue)return;
+            var em=EntityManager;
+            var work=em.GetComponentData<WorkProvider>(school);
+            if(work.m_MaxWorkers!=max.Value)
+            {
+                work.m_MaxWorkers=max.Value;
+                em.SetComponentData(school,work);
+            }
+        }
+        private bool NativeMatches(Entity school,int target,SchoolData original,
+            Dictionary<(Resource,bool),long> previous,float scale,int tolerance)
         {
             var em=EntityManager;var prefab=em.GetComponentData<PrefabRef>(school).m_Prefab;
             if(!UpgradeUtils.TryGetCombinedComponent(em,school,prefab,out SchoolData actual)||
                 actual.m_StudentCapacity!=target||actual.m_EducationLevel!=original.m_EducationLevel||
                 actual.m_GraduationModifier!=original.m_GraduationModifier||
                 actual.m_StudentHealth!=original.m_StudentHealth||actual.m_StudentWellbeing!=original.m_StudentWellbeing)return false;
-            var after=ReadModifiers(school);
-            foreach(var resource in resources)
+            var after=ReadNativeUpkeeps(school);
+            foreach(var key in previous.Keys.Union(after.Keys))
             {
-                float beforeValue=previous.TryGetValue(resource,out var before)?before:1;
-                float actualValue=after.TryGetValue(resource,out var now)?now:1;
-                float expected=beforeValue*scale;
-                if(float.IsNaN(actualValue)||float.IsInfinity(actualValue)||
-                    Math.Abs(actualValue-expected)>Math.Max(.0001f,Math.Abs(expected)*.0001f))return false;
+                previous.TryGetValue(key,out long before);after.TryGetValue(key,out long amount);
+                // Integer rounding per prefab line, including inactive upgrade's
+                // native 10% price and usage-based truncation, can differ a few units.
+                if((before>=0&&amount<0)||Math.Abs(amount-before*(double)scale)>tolerance)return false;
             }
             return true;
+        }
+        private Entity AddGhostEntry(Entity data)
+        {
+            var em=EntityManager;
+            var entry=em.CreateEntity(ComponentType.ReadWrite<Unity.Entities.Disabled>(),ComponentType.ReadWrite<PrefabRef>());
+            em.SetComponentData(entry,new PrefabRef{m_Prefab=data});
+            return entry;
+        }
+        private void AddCostCorrection(Entity school,Correction c,EconomicSource source,int baseline,int target)
+        {
+            var changes=source.Upkeeps.Where(x=>x.m_Upkeep.m_Resource!=Resource.NoResource)
+                .Select(x=>new ServiceUpkeepData {m_ScaleWithUsage=x.m_ScaleWithUsage,
+                    m_Upkeep=new ResourceStack{m_Resource=x.m_Upkeep.m_Resource,
+                        m_Amount=CapacityAdjustmentPolicy.Difference(x.m_Upkeep.m_Amount,baseline,target)}})
+                .Where(x=>x.m_Upkeep.m_Amount!=0).ToArray();
+            if(changes.Length==0)return;
+            var em=EntityManager;
+            // UpkeepSection asks the prefab registry for the original title. A
+            // disabled, transient alias carries only the verified original index
+            // and cost buffer (no actual prefab registration, geometry or school).
+            // Separate aliases keep even large reductions on the correct cost rows.
+            if(!em.HasComponent<PrefabData>(source.Prefab))throw new InvalidOperationException("missing source prefab identity for monetary upkeep");
+            var identity=em.GetComponentData<PrefabData>(source.Prefab);
+            if(identity.m_Index<0)throw new InvalidOperationException("obsolete prefab identity for monetary upkeep");
+            var cost=new CostCorrection{Mask=source.Mask,Source=source.Instance,HasUsage=source.HasUsage};
+            c.Costs.Add(cost);
+            cost.Data=em.CreateEntity(ComponentType.ReadWrite<Unity.Entities.Disabled>(),ComponentType.ReadWrite<PrefabData>());
+            em.SetComponentData(cost.Data,identity);
+            var buffer=em.AddBuffer<ServiceUpkeepData>(cost.Data);
+            foreach(var item in changes)buffer.Add(item);
+            cost.Entry=AddGhostEntry(cost.Data);
+            if(cost.HasUsage)em.AddComponentData(cost.Entry,source.Usage);
+            em.GetBuffer<InstalledUpgrade>(school).Add(new InstalledUpgrade(cost.Entry,cost.Mask));
         }
         private bool Install(Entity school,int baseline,int target,Resource[] resources)
         {
@@ -294,38 +443,69 @@ namespace AdvancedSchoolTab
             em.CompleteAllTrackedJobs();
             var originalPrefab=em.GetComponentData<PrefabRef>(school).m_Prefab;
             if(!UpgradeUtils.TryGetCombinedComponent(em,school,originalPrefab,out SchoolData original)||
-                original.m_StudentCapacity!=baseline)return false;
-            var previous=ReadModifiers(school);
-            if(target==baseline)return NativeMatches(school,target,resources,previous,1f,original);
-            var c=new Correction{Baseline=baseline,Effective=target,Delta=target-baseline,Resources=resources};
+                original.m_StudentCapacity!=baseline||!TryEconomicSources(school,out var sources))return false;
+            var previous=ReadNativeUpkeeps(school);
+            if(target==baseline)return NativeMatches(school,target,original,previous,1f,0);
+            var c=new Correction{Baseline=baseline,Effective=target,Delta=target-baseline,Resources=resources,Sources=sources};
+            int? nativeBefore=NativeWorkers(school);
             try
             {
-                // Disabled entities are excluded from ordinary ECS queries but are
-                // addressable by ComponentLookup. The data entity deliberately has
-                // no PrefabData/UIObjectData and the entry has no Owner/Building/
-                // ServiceUpgrade, so native registry/visual/upgrade UI ignore them.
+                c.AddedBuffer=!em.HasBuffer<InstalledUpgrade>(school);
+                if(c.AddedBuffer)em.AddBuffer<InstalledUpgrade>(school);
+                corrections[school]=c;
                 c.Data=em.CreateEntity(ComponentType.ReadWrite<Unity.Entities.Disabled>(),ComponentType.ReadWrite<SchoolData>());
                 em.SetComponentData(c.Data,new SchoolData{m_StudentCapacity=c.Delta});
-                var modifiers=em.AddBuffer<UpkeepModifierData>(c.Data);
+                // Native CityUtils adds WorkplaceData across installed upgrades,
+                // then uses the base prefab's minimum (or max when minimum=0)
+                // and current student count. Preserve shifts/conditions and scale
+                // the original nominal/minimum worker counts, never Employee rows.
+                int nominal=0,min=0,targetNominal=0,targetMin=0;
+                if(sources[0].HasWorkplace)
+                {
+                    var baseData=sources[0].Workplace;
+                    nominal=baseData.m_MaxWorkers;
+                    min=baseData.m_MinimumWorkersLimit!=0?baseData.m_MinimumWorkersLimit:nominal;
+                    foreach(var source in sources.Skip(1))
+                        if(source.HasWorkplace)
+                        {nominal=checked(nominal+source.Workplace.m_MaxWorkers);min=checked(min+source.Workplace.m_MinimumWorkersLimit);}
+                    if(nominal<0||min<0)throw new InvalidOperationException("invalid native workplace count");
+                    targetNominal=CapacityAdjustmentPolicy.ScaleAmount(nominal,baseline,target,true);
+                    targetMin=CapacityAdjustmentPolicy.ScaleAmount(min,baseline,target,true);
+                    var adjustment=new WorkplaceData {m_MaxWorkers=targetNominal-nominal,m_MinimumWorkersLimit=targetMin-min,
+                        m_EveningShiftProbability=baseData.m_EveningShiftProbability,
+                        m_NightShiftProbability=baseData.m_NightShiftProbability};
+                    if(UpgradeUtils.TryGetCombinedComponent(em,school,originalPrefab,out WorkplaceData combinedWorkplace))
+                    {
+                        adjustment.m_EveningShiftProbability=combinedWorkplace.m_EveningShiftProbability;
+                        adjustment.m_NightShiftProbability=combinedWorkplace.m_NightShiftProbability;
+                    }
+                    em.AddComponentData(c.Data,adjustment);
+                }
+                foreach(var source in sources)AddCostCorrection(school,c,source,baseline,target);
+                c.Entry=AddGhostEntry(c.Data);
+                em.GetBuffer<InstalledUpgrade>(school).Add(new InstalledUpgrade(c.Entry,0u));
                 float factor=(float)CapacityAdjustmentPolicy.CostMultiplier(baseline,target);
-                foreach(var resource in resources)
-                    modifiers.Add(new UpkeepModifierData{m_Resource=resource,m_Multiplier=factor});
-                c.Entry=em.CreateEntity(ComponentType.ReadWrite<Unity.Entities.Disabled>(),ComponentType.ReadWrite<PrefabRef>());
-                em.SetComponentData(c.Entry,new PrefabRef{m_Prefab=c.Data});
-                c.AddedBuffer=!em.HasBuffer<InstalledUpgrade>(school);
-                var installed=c.AddedBuffer?em.AddBuffer<InstalledUpgrade>(school):em.GetBuffer<InstalledUpgrade>(school);
-                installed.Add(new InstalledUpgrade(c.Entry,0u));
-                corrections[school]=c;
-                if(NativeMatches(school,target,resources,previous,factor,original))return true;
+                int roundingAllowance=Math.Max(1,sources.Sum(x=>x.Upkeeps.Length)*2);
+                if(!NativeMatches(school,target,original,previous,factor,roundingAllowance))
+                    throw new InvalidOperationException("native raw upkeep/capacity readback mismatch");
+                // Compare the actual CityUtils result, including occupancy/minimum.
+                int? nativeAfter=NativeWorkers(school);
+                if(nativeAfter.HasValue&&sources[0].HasWorkplace)
+                {
+                    int baseSeats=em.GetComponentData<SchoolData>(originalPrefab).m_StudentCapacity;
+                    int enrollment=em.GetBuffer<Student>(school,true).Length;
+                    int expected=Math.Max(targetMin,(int)(targetNominal*Math.Max(0f,Math.Min(1f,enrollment/(float)Math.Max(1,baseSeats)))));
+                    if(Math.Abs(nativeAfter.Value-expected)>1)throw new InvalidOperationException("native workplace readback mismatch");
+                }
+                RefreshWorkers(school);
+                var final=ReadNativeUpkeeps(school);
+                long moneyBefore=previous.Where(x=>x.Key.Item1==Resource.Money).Sum(x=>x.Value);
+                long moneyAfter=final.Where(x=>x.Key.Item1==Resource.Money).Sum(x=>x.Value);
+                int employed=em.HasBuffer<Employee>(school)?em.GetBuffer<Employee>(school,true).Length:0;
+                Mod.Log.Info($"AST economics: school={school.Index}, seats={baseline}->{target}, money-upkeep={moneyBefore}->{moneyAfter}, workers={nativeBefore?.ToString()??"n/a"}->{nativeAfter?.ToString()??"n/a"}, employed={employed}, nominal={nominal}->{targetNominal}, minimum={min}->{targetMin}.");
+                return true;
             }
-            catch(Exception e){Mod.Log.Error(e);}
-            if(corrections.ContainsKey(school))Detach(school);
-            else
-            {
-                RemoveEntry(school,c);
-                Destroy(c.Entry);Destroy(c.Data);
-            }
-            return false;
+            catch(Exception e){Mod.Log.Error(e);Detach(school);return false;}
         }
         private void RemoveEntry(Entity school,Correction c)
         {
@@ -333,8 +513,7 @@ namespace AdvancedSchoolTab
             if(!em.Exists(school)||!em.HasBuffer<InstalledUpgrade>(school))return;
             var buffer=em.GetBuffer<InstalledUpgrade>(school);
             for(int i=buffer.Length-1;i>=0;i--)
-                if(buffer[i].m_Upgrade==c.Entry)buffer.RemoveAt(i);
-            // A building which didn't support upgrades retains its original archetype.
+                if(c.Owns(buffer[i].m_Upgrade))buffer.RemoveAt(i);
             if(c.AddedBuffer&&buffer.Length==0)em.RemoveComponent<InstalledUpgrade>(school);
         }
         private void Destroy(Entity e)
@@ -344,7 +523,9 @@ namespace AdvancedSchoolTab
             if(!corrections.TryGetValue(school,out var c))return;
             RemoveEntry(school,c);
             Destroy(c.Entry);Destroy(c.Data);
+            foreach(var cost in c.Costs){Destroy(cost.Entry);Destroy(cost.Data);}
             corrections.Remove(school);
+            RefreshWorkers(school);
         }
         private void DetachAll()
         {

@@ -28,8 +28,10 @@ namespace Unity.Collections
 {
     public enum Allocator{Persistent}
     public struct NativeArray<T>:IDisposable{
-        public bool IsCreated=>false;public int Length=>0;public T this[int i]=>throw new NotSupportedException();
-        public void Dispose(){}
+        private T[] data;
+        public NativeArray(T[] values){data=values;}
+        public bool IsCreated=>data!=null;public int Length=>data?.Length??0;public T this[int i]=>data[i];
+        public void Dispose(){data=null;}
     }
 }
 namespace Unity.Entities
@@ -44,13 +46,23 @@ namespace Unity.Entities
         public static bool operator!=(Entity a,Entity b)=>!a.Equals(b);
     }
     public struct EntityManager{
-        public bool Exists(Entity e)=>false;
-        public bool HasComponent<T>(Entity e)=>false;
-        public bool HasBuffer<T>(Entity e)=>false;
-        public T GetComponentData<T>(Entity e)=>throw new NotSupportedException();
-        public List<T> GetBuffer<T>(Entity e,bool b)=>throw new NotSupportedException();
+        private Dictionary<Entity,Dictionary<Type,object>> data;
+        public EntityManager(Dictionary<Entity,Dictionary<Type,object>> values){data=values;}
+        public bool Exists(Entity e)=>data?.ContainsKey(e)==true;
+        public bool HasComponent<T>(Entity e)=>Exists(e)&&data[e].ContainsKey(typeof(T));
+        public bool HasBuffer<T>(Entity e)=>Exists(e)&&data[e].ContainsKey(typeof(List<T>));
+        public T GetComponentData<T>(Entity e)=>(T)data[e][typeof(T)];
+        public List<T> GetBuffer<T>(Entity e,bool b)=>(List<T>)data[e][typeof(List<T>)];
     }
-    public struct EntityQuery {public Unity.Collections.NativeArray<Entity> ToEntityArray(Unity.Collections.Allocator a)=>default; public int CalculateEntityCount()=>0;public T GetSingleton<T>()=>default;}
+    public struct EntityQuery {
+        private Entity[] data;
+        public static int Enumerations;
+        public EntityQuery(params Entity[] values){data=values;}
+        public Unity.Collections.NativeArray<Entity> ToEntityArray(Unity.Collections.Allocator a)
+        {Enumerations++;return new(data??Array.Empty<Entity>());}
+        public int CalculateEntityCount()=>data?.Length??0;
+        public T GetSingleton<T>()=>default;
+    }
 }
 namespace Game.Common{public struct Owner{}public struct Deleted{}}
 namespace Game.Tools{public struct Temp{}}

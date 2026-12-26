@@ -20,6 +20,7 @@ namespace AdvancedSchoolTab
         private readonly PrefabSystem prefabs;
         private readonly HashSet<Entity> changed = new HashSet<Entity>();
         private bool active, failed;
+        internal int SuppressedPrefabCount => changed.Count;
         internal SchoolMarkerVisibility(EntityManager em, EntityQuery query, NotificationIconRenderSystem renderer, IconClusterSystem clusters, PrefabSystem prefabs)
         { this.em=em; this.query=query; this.renderer=renderer; this.clusters=clusters; this.prefabs=prefabs; }
 

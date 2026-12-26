@@ -36,21 +36,35 @@ namespace AdvancedSchoolTab
         private DemandData buildingDemand, demand;
         private EducationParameterData parameters;
         private int currentDay;
-        private double nextObservation;
-        private bool showing, faulted;
         private NetworkCapture capture;
         private CaptureData networkSnapshot;
-        private LaneNetwork network;
         private List<Site> sites;
         private int[] distances;
         private Task<Outcome> task;
         private CancellationTokenSource cancellation;
         private Outcome outcome;
-        private double nextCapture, nextSolve, nextSchoolPoll, nextLog;
-        private string lastLogState;
+        private double nextSchoolPoll, completedAt;
+        // A finished result is frozen, not maintained by background city scans.
+        // Ask again after this wall-clock lifetime or a school/settings change.
+        internal const double SnapshotLifetimeSeconds=120;
         private static readonly IReadOnlyDictionary<Entity,int> Empty = new Dictionary<Entity,int>();
 
-        internal string Status { get; private set; } = "unavailable";
+        internal string Mode { get; private set; }
+        internal int RequestSerial { get; private set; }
+        internal string Status { get; private set; } = "idle";
+        internal bool HasResult => outcome!=null && (Status=="ready"||Status=="partial");
+        internal bool Matches(string mode,int serial)=>Mode==mode&&RequestSerial==serial;
+        // Idempotent repeated requests for the same active snapshot. A cancelled,
+        // failed, or stale request always starts fresh on an explicit click.
+        internal bool Begin(string mode)
+        {
+            if(mode!="bulk"&&mode!="single")return false;
+            if(Mode==mode&&(Status=="working"||(HasResult&&(mode!="bulk"||CanApplyBulk))))return false;
+            ClearWork();
+            Mode=mode;unchecked{RequestSerial++;}
+            Status="working";
+            return true;
+        }
         internal bool Ready => Status == "ready";
         // Mature observation with some unavailable school estimates: optimize only
         // the provably usable subset, never assume the missing data is zero.
@@ -185,29 +199,29 @@ namespace AdvancedSchoolTab
             }
         }
 
-        private void TickObservation(double now,uint? frame)
+        private bool TickObservation(uint? frame)
         {
-            if(!observing&&now>=nextObservation)
+            if(demand!=null)return true;
+            if(!observing)
             {
                 // Native eligibility is a present-state snapshot, valid even paused.
                 if(!frame.HasValue||education.CalculateEntityCount()!=1||time.CalculateEntityCount()!=1||
-                    city==null||!Valid(city.City)||!em.HasBuffer<CityModifier>(city.City))return;
+                    city==null||!Valid(city.City)||!em.HasBuffer<CityModifier>(city.City))return false;
                 parameters=education.GetSingleton<EducationParameterData>();
                 currentDay=TimeSystem.GetDay(frame.Value,time.GetSingleton<TimeData>());
                 scan=citizens.ToEntityArray(Allocator.Persistent);
                 observing=true;scanIndex=scanUnknown=0;buildingDemand=new DemandData();
             }
-            if(!observing)return;
             var clock=Stopwatch.StartNew();int count=0;
             while(scanIndex<scan.Length)
             {
                 Observe(scan[scanIndex++]);
-                if(++count>=2048||((count&31)==0&&clock.ElapsedMilliseconds>=3))return;
+                if(++count>=2048||((count&31)==0&&clock.ElapsedMilliseconds>=3))return true;
             }
             scan.Dispose();scan=default;observing=false;
             buildingDemand.UnknownTier=scanUnknown;
             buildingDemand.Complete=true;
-            demand=buildingDemand;buildingDemand=null;nextObservation=now+8;
+            demand=buildingDemand;buildingDemand=null;return true;
         }
 
         private static List<Site> MakeSites(IEnumerable<SchoolRow> rows)
@@ -287,101 +301,108 @@ namespace AdvancedSchoolTab
             return result;
         }
 
-        private static bool SameSafety(DemandData a,DemandData b)
-            => a!=null&&b!=null&&a.Complete==b.Complete&&a.UnknownTier==b.UnknownTier&&
-                a.UnknownHomes.SequenceEqual(b.UnknownHomes);
+        private static int[] Limits(int elementary,int high,int higher)=>new[]{
+            0,SchoolPolicy.ClampRoadDistance(elementary),SchoolPolicy.ClampRoadDistance(high),
+            SchoolPolicy.ClampRoadDistance(higher),SchoolPolicy.ClampRoadDistance(higher)};
 
-        /// <summary>Call on the game UI thread; observe eligibility and build the road
-        /// graph or publish recommendations while the education overview is active.</summary>
+        private bool CheckSites(double now,IEnumerable<SchoolRow> rows,int elementary,int high,int higher)
+        {
+            var fresh=MakeSites(rows);
+            var freshLimits=Limits(elementary,high,higher);
+            if(sites!=null&&(!Compatible(sites,fresh)||distances==null||!freshLimits.SequenceEqual(distances)))
+            {Invalidate();return false;}
+            // Once a solve has begun its school data must not be replaced, but
+            // enrollment can grow meanwhile: never apply below the live floor.
+            if(HasResult&&(now-completedAt>=SnapshotLifetimeSeconds||
+                fresh.Any(s=>outcome.Recommendations.TryGetValue(s.Entity,out int value)&&
+                    (!s.Enrolled.HasValue||value<s.Enrolled.Value))))
+            {Invalidate();return false;}
+            if(task==null&&!HasResult)sites=fresh;
+            distances=freshLimits;
+            return true;
+        }
+
+        /// <summary>Recheck the same snapshot against freshly queried live schools and the current
+        /// settings at the exact time of an apply command. Never starts calculation.</summary>
+        internal bool Revalidate(double now,IEnumerable<SchoolRow> rows,int elementary,int high,int higher)
+            => HasResult&&CheckSites(now,rows,elementary,high,higher);
+
+        /// <summary>Advance a single explicit request on the game UI thread. Opening education
+        /// alone does no observation, road capture, or solving. A completed snapshot is immutable;
+        /// only a cheap school-list comparison can later flag it stale (no automatic re-estimate).</summary>
         internal void Tick(double now,bool show,IEnumerable<SchoolRow> rows,
             int elementaryDistance,int highDistance,int higherDistance,uint? simulationFrame=null)
         {
-            if(faulted)return;
+            if(!show)
+            {if(Mode!=null)Reset();return;}
+            if(Mode==null||Status=="stale"||Status=="unavailable")return;
             try
             {
-                if(!show)
-                {
-                    if(showing){StopGraph();StopObservation();}
-                    showing=false;Status="unavailable";return;
-                }
-                showing=true;TickObservation(now,simulationFrame);
-                // Newly discovered unlocated demand must immediately revoke an
-                // earlier complete recommendation instead of silently keeping it.
-                if(outcome!=null&&!SameSafety(outcome.Basis,demand))Invalidate();
                 if(now>=nextSchoolPoll||sites==null)
                 {
                     nextSchoolPoll=now+.5;
-                    var fresh=MakeSites(rows);
-                    var freshLimits=new[]{0,SchoolPolicy.ClampRoadDistance(elementaryDistance),
-                        SchoolPolicy.ClampRoadDistance(highDistance),SchoolPolicy.ClampRoadDistance(higherDistance),
-                        SchoolPolicy.ClampRoadDistance(higherDistance)};
-                    if(!Compatible(sites,fresh)||distances==null||!freshLimits.SequenceEqual(distances))
-                        Invalidate();
-                    sites=fresh;distances=freshLimits;
-                    // A completed recommendation may never propose less than the
-                    // latest observed enrolled count, even between solver refreshes.
-                    if(outcome!=null&&sites.Any(s=>outcome.Recommendations.TryGetValue(s.Entity,out int value)&&
-                        (!s.Enrolled.HasValue||value<s.Enrolled.Value)))Invalidate();
+                    if(!CheckSites(now,rows,elementaryDistance,highDistance,higherDistance))return;
                 }
-                if(capture==null&&task==null&&(networkSnapshot==null||now>=nextCapture))
+                if(HasResult)return;
+                if(sites==null||sites.Count==0){Unavailable();return;}
+                if(demand==null)
                 {
-                    outcome=null;Status="working";
-                    capture=new NetworkCapture(em,edges,nodes,homes);
+                    if(!TickObservation(simulationFrame)){Unavailable();return;}
+                    if(demand==null)return;
                 }
+                if(capture==null&&networkSnapshot==null&&task==null)
+                    capture=new NetworkCapture(em,edges,nodes,homes);
                 if(capture!=null)
                 {
                     if(!capture.Advance())return;
-                    var fresh=capture.Data;capture.Dispose();capture=null;nextCapture=now+12;
-                    if(networkSnapshot==null||!CoverageController.EquivalentLanes(networkSnapshot,fresh))network=null;
-                    networkSnapshot=fresh;outcome=null;nextSolve=0;
+                    networkSnapshot=capture.Data;capture.Dispose();capture=null;
                 }
                 if(task!=null&&task.IsCompleted)
                 {
-                    try
-                    {
-                        var solved=task.GetAwaiter().GetResult();
-                        network=solved.Graph;outcome=solved;Status=solved.State;
-                        // Final authority is the live school/seat mutation adapter;
-                        // additionally discard a recommendation that is already stale.
-                        if(!SameSafety(solved.Basis,demand)||sites.Any(s=>solved.Recommendations.TryGetValue(s.Entity,out int value)&&
-                            (!s.Enrolled.HasValue||value<s.Enrolled.Value)))
-                        {outcome=null;Status="working";nextSolve=0;}
-                        else
-                        {
-                            nextSolve=now+4;
-                            if(lastLogState!=Status||now>=nextLog)
-                            {
-                                lastLogState=Status;nextLog=now+30;
-                                Mod.Log.Info($"AST capacity estimate: {Status}, {solved.Recommendations.Count}/{sites.Count} schools, {Expected} expected additional applicants, {solved.Basis.ConfirmedCount} active seekers, native eligibility estimate by level (resident enrolled + expected) {string.Join("/",Enumerable.Range(1,4).Select(i=>solved.Basis.ExistingByTier[i]+CapacityOptimization.CountExpected(solved.Basis.ExpectedByTier[i])))}, {solved.UnknownHomes} unknown origins, {solved.UnknownSchools} unknown schools, {solved.Unreachable} outside route limits, {solved.Skipped} unsafe estimates.");
-                            }
-                        }
-                    }
-                    catch(OperationCanceledException){}
+                    Outcome solved;
+                    try {solved=task.GetAwaiter().GetResult();}
+                    catch(OperationCanceledException){solved=null;}
                     finally {task=null;cancellation?.Dispose();cancellation=null;}
+                    if(solved==null){Unavailable();return;}
+                    var fresh=MakeSites(rows);
+                    if(!Compatible(sites,fresh)||!Limits(elementaryDistance,highDistance,higherDistance).SequenceEqual(distances)||
+                        fresh.Any(s=>solved.Recommendations.TryGetValue(s.Entity,out int value)&&
+                            (!s.Enrolled.HasValue||value<s.Enrolled.Value)))
+                    {Invalidate();return;}
+                    // Native and managed graph capture data is no longer needed after
+                    // this one solve. Keep only recommendation and diagnostic data.
+                    networkSnapshot=null;solved.Graph=null;
+                    outcome=solved;Status=solved.State;completedAt=now;
+                    if(!HasResult){Unavailable();return;}
+                    Mod.Log.Info($"AST capacity estimate: {Status}, {solved.Recommendations.Count}/{sites.Count} schools, {Expected} expected additional applicants, {solved.Basis.ConfirmedCount} active seekers, native eligibility estimate by level (resident enrolled + expected) {string.Join("/",Enumerable.Range(1,4).Select(i=>solved.Basis.ExistingByTier[i]+CapacityOptimization.CountExpected(solved.Basis.ExpectedByTier[i])))}, {solved.UnknownHomes} unknown origins, {solved.UnknownSchools} unknown schools, {solved.Unreachable} outside route limits, {solved.Skipped} unsafe estimates.");
+                    return;
                 }
-                if(task==null&&networkSnapshot!=null&&demand!=null&&sites!=null&&
-                    (outcome==null||now>=nextSolve))
+                if(task==null&&networkSnapshot!=null&&demand!=null&&sites!=null)
                 {
                     // Immutable copies; worker must not access native buffers.
-                    var snap=networkSnapshot;var graph=network;var schoolSnapshot=sites;
+                    var snap=networkSnapshot;var schoolSnapshot=sites;
                     var observed=demand;var limits=distances;
                     cancellation=new CancellationTokenSource();
                     var token=cancellation.Token;
-                    if(outcome==null)Status="working";
-                    task=Task.Run(()=>Solve(snap,graph,schoolSnapshot,observed,limits,token),token);
+                    task=Task.Run(()=>Solve(snap,null,schoolSnapshot,observed,limits,token),token);
                 }
-                if(outcome==null)Status="working";
             }
             catch(Exception e)
             {
                 // Isolate optimizer failures from the existing AST infoview.
-                Mod.Log.Error(e);StopGraph();StopObservation();faulted=true;Status="unavailable";
+                Mod.Log.Error(e);Unavailable();
             }
         }
 
         internal void Invalidate()
         {
-            CancelTask();outcome=null;nextSolve=nextSchoolPoll=0;Status=showing?"working":"unavailable";
+            if(Mode==null)return;
+            ClearWork();Status="stale";
+        }
+
+        private void Unavailable()
+        {
+            ClearWork();Status="unavailable";
         }
 
         private void CancelTask()
@@ -393,20 +414,16 @@ namespace AdvancedSchoolTab
             task=null;cancellation=null;
         }
 
-        private void StopGraph()
+        private void ClearWork()
         {
-            Invalidate();capture?.Dispose();capture=null;networkSnapshot=null;network=null;
-            sites=null;distances=null;nextCapture=nextSchoolPoll=nextLog=0;lastLogState=null;Status="unavailable";
-        }
-
-        private void StopObservation()
-        {
+            CancelTask();capture?.Dispose();capture=null;networkSnapshot=null;
+            sites=null;distances=null;nextSchoolPoll=completedAt=0;outcome=null;
             if(scan.IsCreated)scan.Dispose();scan=default;
-            observing=false;buildingDemand=demand=null;nextObservation=0;
+            observing=false;buildingDemand=demand=null;
         }
 
         internal void Reset()
-        {StopGraph();StopObservation();showing=faulted=false;Status="unavailable";}
+        {ClearWork();Mode=null;Status="idle";}
         public void Dispose()=>Reset();
     }
 }

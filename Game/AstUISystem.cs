@@ -30,28 +30,15 @@ using NetNode = Game.Net.Node;
 
 namespace AdvancedSchoolTab
 {
-    internal static class CameraProjection
-    {
-        internal static Camera Camera => UIManager.defaultUISystem?.defaultUIView?.RenderingCamera ?? UnityEngine.Camera.main;
-        internal static Matrix4x4 Matrix(Camera cam) =>
-            cam.projectionMatrix * Matrix4x4.Scale(new Vector3(1,1,-1)) * cam.transform.worldToLocalMatrix;
-        internal static bool TryProject(Matrix4x4 matrix,float3 p,out float x,out float y)
-        {
-            var clip=matrix*new Vector4(p.x,p.y,p.z,1f);
-            x=y=0;
-            if(clip.w<=.001f||!math.isfinite(clip.w))return false;
-            x=(clip.x/clip.w+1)*.5f;y=(1-clip.y/clip.w)*.5f;
-            return math.isfinite(x)&&math.isfinite(y)&&x>=0&&x<=1&&y>=0&&y<=1;
-        }
-    }
     internal sealed class LabelDto
     {
         public string id,name;
-        public int tier;
+        public int tier,projectionGeneration;
         public int? students,capacity,recommendedCapacity,baseCapacity,eligibleDemand,unservedDemand,confirmedDemand,estimatedCapacity;
         public string optimizationReason;
         public float? upkeepPercent,groundX,groundY;
         public bool capacityEditable;
+        public int optimizationRequestSerial;
         public double? ratio;
         public float x,y;
         public bool selected;
@@ -59,10 +46,12 @@ namespace AdvancedSchoolTab
     internal sealed class HudDto
     {
         public int mode,tier,threshold,state,eligible,total,missing,unreachable,students,unknownHomes,preview,missingDemand,maxDistance;
-        public bool education,panelConnected,capacityReady,optimizationReady;
-        public string optimizationStatus,optimizationMessage,optimizationAction;
+        public bool education,panelConnected,capacityReady,optimizationReady,optimizationAvailable;
+        public int labelProjectionGeneration;
+        public string optimizationStatus,optimizationMessage,optimizationAction,optimizationMode;
         public bool optimizationPaused;
-        public int optimizationCount,optimizationExpected,optimizationObserved,optimizationApplied,optimizationActionSerial;
+        public int optimizationCount,optimizationExpected,optimizationApplied,optimizationActionSerial,optimizationRequestSerial;
+        public int? optimizationObserved;
         public int? optimizationDemand,optimizationUnreachable;
         public string selectedName;
     }
@@ -78,6 +67,7 @@ namespace AdvancedSchoolTab
         private AstCapacitySystem capacitySystem;
         private CapacityOptimizer optimizer;
         private SimulationSystem simulation;
+        private CameraUpdateSystem cameras;
         private CoverageController coverage;
         private SchoolMarkerVisibility markers;
         private SchoolFilter filters=SchoolFilter.All;
@@ -98,7 +88,16 @@ namespace AdvancedSchoolTab
         private ValueBinding<int> filterBinding;
         private ValueBinding<bool> educationBinding;
         private string lastLabels="",lastHud="",lastBars="";
-        private int lastBarCount=-1;
+        private readonly ProjectionLog labelProjectionLog=new ProjectionLog(),barProjectionLog=new ProjectionLog(),markerDecisionLog=new ProjectionLog();
+        private CameraProjection labelCamera;
+        private bool hasLabelFrame;
+        private int labelRegistered,labelEligible,labelFiltered,labelInvalid,labelProjected;
+        private ProjectionCounts labelCounts;
+        private double lastLabelUiProbe=double.NegativeInfinity;
+        private int uiReceived,uiPlaced,uiRendered,uiWidth,uiHeight;
+        private bool uiLayerOk;
+        private int labelProjectionGeneration;
+        private double markerHealthySince=double.NaN;
         internal IReadOnlyList<Shade> Shades => mode==AstMode.Selected?residenceShades:Array.Empty<Shade>();
 
         [Preserve] protected override void OnCreate()
@@ -127,6 +126,7 @@ namespace AdvancedSchoolTab
             infoQuery=GetEntityQuery(ComponentType.ReadOnly<InfoviewData>(),ComponentType.ReadOnly<PrefabData>());
             capacitySystem=World.GetOrCreateSystemManaged<AstCapacitySystem>();
             simulation=World.GetOrCreateSystemManaged<SimulationSystem>();
+            cameras=World.GetExistingSystemManaged<CameraUpdateSystem>();
             var seekerQuery=GetEntityQuery(ComponentType.ReadOnly<Game.Citizens.HasSchoolSeeker>());
             var citizenQuery=GetEntityQuery(ComponentType.ReadOnly<Game.Citizens.Citizen>());
             var educationQuery=GetEntityQuery(ComponentType.ReadOnly<Game.Prefabs.EducationParameterData>());
@@ -144,10 +144,12 @@ namespace AdvancedSchoolTab
             AddBinding(educationBinding=new ValueBinding<bool>(Group,"EducationActive",false));
             AddBinding(new TriggerBinding<int>(Group,"ToggleFilter",ToggleFilter));
             AddBinding(new TriggerBinding<string>(Group,"PanelProbe",PanelProbe));
+            AddBinding(new TriggerBinding<string>(Group,"LabelProbe",LabelProbe));
             AddBinding(new TriggerBinding<string>(Group,"AdjustCapacity",AdjustCapacity));
+            AddBinding(new TriggerBinding<string>(Group,"RequestOptimization",RequestOptimization));
             AddBinding(new TriggerBinding<string>(Group,"OptimizeSchool",OptimizeSchool));
             AddBinding(new TriggerBinding<string>(Group,"OptimizeAll",OptimizeAll));
-            Mod.Log.Info("AST bindings registered.");
+            Mod.Log.Info("AST bindings registered. Projection diagnostics v2; explicit optimization request protocol v1.");
         }
         protected override void OnGamePreload(Purpose purpose,GameMode gameMode)
         {
@@ -168,7 +170,7 @@ namespace AdvancedSchoolTab
             education=null;loggedInfo=false;
             selected=Entity.Null;placement=SchoolTier.None;mode=AstMode.Off;
             nextSchoolRefresh=nextResidences=nextLabel=nextBars=0;
-            lastBarCount=-1;
+            ResetProjectionProbe();
             residenceShades.Clear();missingHomes=totalStudents=0;
             lastContext="";lastFault="";lastPreviewProbe="";
             optimizationAction=null;optimizationApplied=optimizationActionSerial=0;
@@ -190,15 +192,16 @@ namespace AdvancedSchoolTab
             e=new Entity{Index=index,Version=version};
             return registry.Valid(e)&&registry.Schools.ContainsKey(e);
         }
-        private void OnCapacityChanged()
+        private void OnCapacityChanged(bool keepIndividual=false)
         {
             // Refresh visible labels, costs and recommendation snapshot immediately.
-            optimizer?.Invalidate();nextSchoolRefresh=nextLabel=nextBars=0;
+            if(keepIndividual)optimizer?.Invalidate();else optimizer?.Reset();
+            nextSchoolRefresh=nextLabel=nextBars=0;
             registry.Refresh(false,true);
         }
         private void AdjustCapacity(string payload)
         {
-            if(!CanEditCapacity()||string.IsNullOrEmpty(payload)||payload.Length>36)return;
+            if(!CanEditCapacity()||optimizer.Mode!=null||string.IsNullOrEmpty(payload)||payload.Length>36)return;
             var parts=payload.Split('|');
             if(parts.Length!=2||!TrySchoolId(parts[0],out var e))return;
             int direction=parts[1]=="+1"?1:parts[1]=="-1"?-1:0;
@@ -212,27 +215,60 @@ namespace AdvancedSchoolTab
             unchecked{optimizationActionSerial++;}
             Mod.Log.Info($"AST optimization command: {action}, {count} changes, snapshot {optimizer?.Status}, {optimizer?.Recommended.Count??0} recommendations.");
         }
+        private void RequestOptimization(string command)
+        {
+            if(command!=null&&command.StartsWith("cancel|",StringComparison.Ordinal))
+            {
+                if(int.TryParse(command.Substring(7),out var serial)&&optimizer.Mode!=null&&optimizer.RequestSerial==serial)
+                {optimizer.Reset();nextLabel=0;ReportOptimization("cancelled");}
+                return;
+            }
+            if(!CanEditCapacity()||(command!="bulk"&&command!="single"))
+            {ReportOptimization("rejected");return;}
+            if(optimizer.Begin(command))
+            {
+                nextSchoolRefresh=nextLabel=0;
+            }
+            ReportOptimization("requested");
+        }
+        private bool ValidateOptimization(string expectedMode,int serial)
+        {
+            if(!CanEditCapacity()||!optimizer.Matches(expectedMode,serial)||!optimizer.HasResult)return false;
+            // Read fresh school membership, current capacity, connection and
+            // enrollment before each write, even if the usual polling is paused.
+            registry.Refresh(false,true);nextLabel=0;
+            return optimizer.Revalidate(UnityEngine.Time.realtimeSinceStartupAsDouble,registry.Schools.Values,
+                Mod.Settings?.ElementaryDistanceMeters??4000,Mod.Settings?.HighSchoolDistanceMeters??4000,
+                Mod.Settings?.HigherDistanceMeters??8000);
+        }
+        private void FinishOptimization(string action,int count=0)
+        {
+            ReportOptimization(action,count);
+            optimizer.Reset();nextLabel=0;
+        }
         private void OptimizeSchool(string id)
         {
-            if(!CanEditCapacity()||string.IsNullOrEmpty(id)||id.Length>40)
+            if(!CanEditCapacity()||string.IsNullOrEmpty(id)||id.Length>60)
             {ReportOptimization("rejected");return;}
             var fields=id.Split('|');
-            if(fields.Length!=2||!TrySchoolId(fields[0],out var e)||!int.TryParse(fields[1],out int shown))
+            if(fields.Length!=3||!int.TryParse(fields[1],out int shown)||!int.TryParse(fields[2],out int serial))
             {ReportOptimization("rejected");return;}
-            if(!optimizer.Recommended.TryGetValue(e,out int recommended)||shown!=recommended)
+            if(!ValidateOptimization("single",serial)||!TrySchoolId(fields[0],out var e)||
+                !optimizer.Recommended.TryGetValue(e,out int recommended)||shown!=recommended)
             {ReportOptimization("stale");return;}
             if(!capacitySystem.TryGetState(e,out var current))
-            {ReportOptimization("failed");return;}
+            {optimizer.Invalidate();nextLabel=0;ReportOptimization("failed");return;}
             if(current.Effective==recommended){ReportOptimization("unchanged");return;}
             if(capacitySystem.TrySetBatch(new Dictionary<Entity,int>{{e,recommended}},true))
-            {ReportOptimization("applied",1);OnCapacityChanged();}
-            else ReportOptimization("failed");
+            {ReportOptimization("applied",1);OnCapacityChanged(true);}
+            else {optimizer.Invalidate();nextLabel=0;ReportOptimization("failed");}
         }
         private void OptimizeAll(string confirmation)
         {
-            if(confirmation!="confirm"||!CanEditCapacity())
+            var fields=(confirmation??"").Split('|');
+            if(fields.Length!=2||fields[0]!="confirm"||!int.TryParse(fields[1],out int serial)||!CanEditCapacity())
             {ReportOptimization("rejected");return;}
-            if(!optimizer.CanApplyBulk)
+            if(!ValidateOptimization("bulk",serial)||!optimizer.CanApplyBulk)
             {ReportOptimization("stale");return;}
             // Revalidate all members before touching any native data. Partial
             // snapshots may act on only the known subset; unknown schools stay intact.
@@ -242,18 +278,18 @@ namespace AdvancedSchoolTab
                 recommendations.Keys.Any(e=>!registry.Valid(e)||!registry.Schools.ContainsKey(e))||
                 (optimizer.Ready&&(rows.Count!=recommendations.Count||
                     rows.Any(row=>!recommendations.ContainsKey(row.Entity)))))
-            {ReportOptimization("stale");return;}
+            {optimizer.Invalidate();ReportOptimization("stale");return;}
             var changes=new Dictionary<Entity,int>();
             foreach(var pair in recommendations)
             {
                 if(!capacitySystem.TryGetState(pair.Key,out var current))
-                {ReportOptimization("failed");return;}
+                {FinishOptimization("failed");return;}
                 if(current.Effective!=pair.Value)changes.Add(pair.Key,pair.Value);
             }
-            if(changes.Count==0){ReportOptimization("unchanged");return;}
+            if(changes.Count==0){FinishOptimization("unchanged");return;}
             if(capacitySystem.TrySetBatch(changes,true))
-            {ReportOptimization("applied",changes.Count);OnCapacityChanged();}
-            else ReportOptimization("failed");
+            {FinishOptimization("applied",changes.Count);OnCapacityChanged();}
+            else FinishOptimization("failed");
         }
         private void ToggleFilter(int bit)
         {
@@ -261,12 +297,77 @@ namespace AdvancedSchoolTab
             var next=(SchoolFilter)(((int)filters^bit)&(int)SchoolFilter.All);
             if(next==filters)return;
             filters=next;filterBinding.Update((int)filters);
-            nextResidences=nextLabel=0;
+            nextResidences=nextLabel=0;AdvanceLabelGeneration();
         }
         private void PanelProbe(string message)
         {
             if(message=="mounted") { panelConnected=true;Mod.Log.Info("AST education panel mounted."); }
-            else if(message=="missing"||message=="not-mounted"){panelConnected=false;Mod.Log.Warn("AST native Education UI extension "+message+"; inspect UI module registry.");}
+            else if(message=="missing"||message=="not-mounted"){optimizer?.Reset();nextLabel=0;panelConnected=false;Mod.Log.Warn("AST native Education UI extension "+message+"; inspect UI module registry.");}
+        }
+        private void LabelProbe(string message)
+        {
+            if(mode==AstMode.Off||string.IsNullOrEmpty(message)||message.Length>128)return;
+            var parts=message.Split('|');
+            if(parts.Length!=7||!int.TryParse(parts[0],out int generation)||generation!=labelProjectionGeneration||
+                !int.TryParse(parts[1],out int received)||!int.TryParse(parts[2],out int placed)||
+                !int.TryParse(parts[3],out int rendered)||!int.TryParse(parts[4],out int width)||
+                !int.TryParse(parts[5],out int height)||(parts[6]!="0"&&parts[6]!="1")||
+                received<0||placed<0||rendered<0||width<0||height<0||width>100000||height>100000)return;
+            uiReceived=received;uiPlaced=placed;uiRendered=rendered;uiWidth=width;uiHeight=height;
+            uiLayerOk=parts[6]=="1"&&width>0&&height>0;
+            lastLabelUiProbe=UnityEngine.Time.realtimeSinceStartupAsDouble;
+        }
+        private void AdvanceLabelGeneration()
+        {
+            // Health/context generation, not a per-frame sequence. An old HUD
+            // probe must never suppress markers for a new context or camera.
+            unchecked{labelProjectionGeneration++;}
+            lastLabelUiProbe=double.NegativeInfinity;
+            uiReceived=uiPlaced=uiRendered=uiWidth=uiHeight=0;uiLayerOk=false;markerHealthySince=double.NaN;
+        }
+        private void ResetProjectionProbe()
+        {
+            hasLabelFrame=false;labelCamera=default;labelCounts=null;
+            labelRegistered=labelEligible=labelFiltered=labelInvalid=labelProjected=0;
+            AdvanceLabelGeneration();
+            labelProjectionLog.Reset();barProjectionLog.Reset();markerDecisionLog.Reset();
+        }
+        private CameraProjection ResolveCamera()
+        {
+            if(cameras==null)cameras=World.GetExistingSystemManaged<CameraUpdateSystem>();
+            return CameraProjection.Resolve(cameras);
+        }
+        private static string LegacyCameraProbe()
+        {
+            // Diagnostics only: the pre-fix Cohtml camera must never influence
+            // the chosen world projection, nor disable the AST update on error.
+            try
+            {
+                var legacy=UIManager.defaultUISystem?.defaultUIView?.RenderingCamera;
+                return legacy==null?"legacyUiCamera=none":$"legacyUiCamera={legacy.name}#{legacy.GetInstanceID()}, type={legacy.cameraType}";
+            }
+            catch(Exception error){return "legacyUiCamera=unavailable:"+error.GetType().Name;}
+        }
+        private void UpdateMarkerDecision(double now,SchoolFilter filter)
+        {
+            bool fresh=now-lastLabelUiProbe<=5d;
+            var decision=ViewportProjectionPolicy.MarkerDecision(panelConnected,hasLabelFrame&&labelCamera.Ready,
+                fresh,uiLayerOk,labelRegistered,labelEligible,labelFiltered,labelProjected,uiReceived,uiPlaced,uiRendered);
+            bool suppress=ViewportProjectionPolicy.Suppress(decision);
+            // Restore immediately on uncertainty; require a short healthy period
+            // before suppressing again to avoid repeatedly rebuilding native
+            // clusters while panning along the edge of the active viewport.
+            if(!suppress)markerHealthySince=double.NaN;
+            else
+            {
+                if(double.IsNaN(markerHealthySince))markerHealthySince=now;
+                if(now-markerHealthySince<.25d){suppress=false;decision="healthy-debounce";}
+            }
+            markers?.SetActive(suppress);
+            markerDecisionLog.Report(now,$"{decision}|{labelCamera.Source}|{labelCamera.CameraId}|{mode}|{filter}",()=>
+                $"AST marker decision: {decision}; requestedSuppression={suppress}; suppressedPrefabs={markers?.SuppressedPrefabCount??0}; panel={panelConnected}; "+
+                $"registered={labelRegistered}; eligible={labelEligible}; filtered={labelFiltered}; invalid={labelInvalid}; "+
+                $"filter={(int)filter}; mode={mode}; generation={labelProjectionGeneration}; projected={labelProjected}; labelUI received={uiReceived}, laidOut={uiPlaced}, rendered={uiRendered}, layer={uiWidth}x{uiHeight}, layerOk={uiLayerOk}, heartbeat={fresh}; "+labelCamera.Describe());
         }
         private void ResolveEducation()
         {
@@ -330,7 +431,7 @@ namespace AdvancedSchoolTab
         [Preserve] protected override void OnUpdate()
         {
             if(!Mod.Loaded||!ready||tools.actionMode!=GameMode.Game)
-            {markers?.SetActive(false);if(mode!=AstMode.Off){coverage.Stop();registry.StopDemand();residenceShades.Clear();mode=AstMode.Off;} PublishOff();return;}
+            {optimizer?.Reset();markers?.SetActive(false);if(mode!=AstMode.Off){coverage.Stop();registry.StopDemand();residenceShades.Clear();mode=AstMode.Off;} PublishOff();return;}
             try
             {
                 double now=UnityEngine.Time.realtimeSinceStartupAsDouble;
@@ -354,18 +455,19 @@ namespace AdvancedSchoolTab
                     if(mode==AstMode.Placement&&next!=AstMode.Placement){coverage.Stop();registry.StopDemand();lastPreviewProbe="";}
                     residenceShades.Clear();missingHomes=totalStudents=0;
                     nextResidences=nextLabel=nextBars=0;
-                    lastBarCount=-1;UpdateBars("[]");
+                    if(next!=mode||currentTier!=placement)AdvanceLabelGeneration();
+                    UpdateBars("[]");
                 }
                 mode=next;placement=currentTier;selected=selectedEntity;
-                markers?.SetActive(mode!=AstMode.Off&&panelConnected);
+
                 string context=$"{mode}|{placement}|{(hasSchool?selected.Index:-1)}";
                 if(lastContext!=context)
                 {lastContext=context;Mod.Log.Info("AST context: "+context);}
                 if(educationBinding.value!=edu)educationBinding.Update(edu);
-                optimizer.Tick(now,edu&&currentTier==SchoolTier.None,registry.Schools.Values,
+                optimizer.Tick(now,CanEditCapacity(),registry.Schools.Values,
                     Mod.Settings?.ElementaryDistanceMeters??4000,Mod.Settings?.HighSchoolDistanceMeters??4000,
                     Mod.Settings?.HigherDistanceMeters??8000,simulation.frameIndex);
-                if(mode==AstMode.Off){PublishOff();return;}
+                if(mode==AstMode.Off){markers?.SetActive(false);PublishOff();return;}
 
                 if(mode==AstMode.Selected&&hasSchool&&SchoolPolicy.Visible(school.Tier,filters))
                 {
@@ -390,22 +492,25 @@ namespace AdvancedSchoolTab
                 {
                     var demand=registry.PollDemand(placement,now);
                     coverage.Tick(now,CoverageRequest.Make(registry.Schools.Values,placement,threshold,maxDistance),demand,ReadPreview(placement));
-                    if(coverage.Result==null){UpdateBars("[]");lastBarCount=-1;}
-                    else if(now>=nextBars){PublishBars();nextBars=now+.06;}
+                    if(coverage.Result==null){UpdateBars("[]");barProjectionLog.Report(now,$"pending|{placement}",()=>$"AST coverage bars: awaiting coverage result; tier={placement}.");}
+                    else if(now>=nextBars){PublishBars(now);nextBars=now+.06;}
                 }
                 else UpdateBars("[]");
 
                 if(now>=nextLabel)
                 {
-                    PublishLabels(edu?filters:SchoolFilter.All);
+                    PublishLabels(now,edu?filters:SchoolFilter.All);
                     nextLabel=now+.045;
                 }
+                UpdateMarkerDecision(now,edu?filters:SchoolFilter.All);
                 var hud=new HudDto{mode=(int)mode,tier=(int)(mode==AstMode.Placement?placement:hasSchool?school.Tier:SchoolTier.None),
-                    education=edu,panelConnected=panelConnected,threshold=threshold,maxDistance=maxDistance,
+                    education=edu,panelConnected=panelConnected,threshold=threshold,maxDistance=maxDistance,labelProjectionGeneration=labelProjectionGeneration,
+                    optimizationAvailable=CanEditCapacity(),
                     optimizationReady=CanEditCapacity()&&optimizer.CanApplyBulk,
+                    optimizationMode=CanEditCapacity()?optimizer.Mode:null,optimizationRequestSerial=optimizer.RequestSerial,
                     optimizationStatus=CanEditCapacity()?optimizer.Status:"unavailable",
                     optimizationMessage=CanEditCapacity()?optimizer.Status:"unavailable",
-                    optimizationPaused=now-lastSimulationAdvance>=3,optimizationObserved=optimizer.ObservedSeekers,
+                    optimizationPaused=now-lastSimulationAdvance>=3,optimizationObserved=optimizer.HasResult?(int?)optimizer.ObservedSeekers:null,
                     optimizationDemand=optimizer.TotalDemand,optimizationUnreachable=optimizer.UnreachableDemand,
                     optimizationAction=optimizationAction,optimizationApplied=optimizationApplied,optimizationActionSerial=optimizationActionSerial,
                     optimizationCount=CanEditCapacity()?optimizer.Recommended.Count:0,optimizationExpected=registry.Schools.Count,
@@ -428,23 +533,27 @@ namespace AdvancedSchoolTab
                 ready=false;PublishOff();
             }
         }
-        private void PublishLabels(SchoolFilter filter)
+        private void PublishLabels(double now,SchoolFilter filter)
         {
-            var camera=CameraProjection.Camera;
-            if(camera==null){UpdateLabels("[]");return;}
-            var matrix=CameraProjection.Matrix(camera);
+            var previousCamera=labelCamera;bool previousFrame=hasLabelFrame,previousVisible=labelProjected>0;
+            labelCamera=ResolveCamera();hasLabelFrame=true;
+            labelRegistered=registry.Schools.Count;
+            labelEligible=labelFiltered=labelInvalid=labelProjected=0;
+            labelCounts=new ProjectionCounts();
             var rows=new List<LabelDto>();
             foreach(var row in registry.Schools.Values)
             {
-                if(!SchoolPolicy.Visible(row.Tier,filter)||!registry.Valid(row.Entity))continue;
+                if(!registry.Valid(row.Entity)){labelInvalid++;continue;}
+                if(!SchoolPolicy.Visible(row.Tier,filter)){labelFiltered++;continue;}
+                labelEligible++;
                 var p=row.Position; p.y+=row.MarkerHeight;
-                if(!CameraProjection.TryProject(matrix,p,out float x,out float y))continue;
+                if(!labelCounts.Project(labelCamera,p,out float x,out float y))continue;
                 bool editable=CanEditCapacity()&&row.Students.HasValue&&row.Capacity.HasValue&&row.BaseCapacity.HasValue;
                 int? recommendation=editable&&optimizer.Recommended.TryGetValue(row.Entity,out int proposed)?proposed:(int?)null;
-                bool projectedGround=CameraProjection.TryProject(matrix,row.Position,out float groundX,out float groundY);
+                bool projectedGround=labelCamera.TryProject(row.Position,out float groundX,out float groundY);
                 rows.Add(new LabelDto{id=row.Entity.Index+":"+row.Entity.Version,tier=(int)row.Tier,name=row.Name,
                     students=row.Students,capacity=row.Capacity,ratio=SchoolPolicy.Occupancy(row.Students,row.Capacity),
-                    baseCapacity=row.BaseCapacity,recommendedCapacity=recommendation,capacityEditable=editable,
+                    baseCapacity=row.BaseCapacity,recommendedCapacity=recommendation,capacityEditable=editable,optimizationRequestSerial=optimizer.RequestSerial,
                     optimizationReason=editable?
                         (optimizer.UnavailableReason.TryGetValue(row.Entity,out string reason)?reason:recommendation.HasValue?null:optimizer.Status):"unsupported",
                     estimatedCapacity=editable&&optimizer.EstimatedCapacity.TryGetValue(row.Entity,out int estimate)?(int?)estimate:null,
@@ -463,25 +572,32 @@ namespace AdvancedSchoolTab
                 return c!=0?c:string.CompareOrdinal(a.id,b.id);
             });
             // UI performs accurate label-rectangle overlap and native panel exclusion.
+            labelProjected=rows.Count;
+            if(previousFrame&&(previousCamera.CameraId!=labelCamera.CameraId||previousCamera.Source!=labelCamera.Source||
+                previousVisible!=(labelProjected>0)))AdvanceLabelGeneration();
+            foreach(var row in rows)row.projectionGeneration=labelProjectionGeneration;
             UpdateLabels(JsonConvert.SerializeObject(rows));
+            labelProjectionLog.Report(now,$"{labelCamera.Source}|{labelCamera.CameraId}|{mode}|{(int)filter}|{labelRegistered>0}|{labelEligible>0}|{labelProjected>0}",()=>
+                $"AST label projection: {labelCamera.Describe()}; {LegacyCameraProbe()}; mode={mode}, filter={(int)filter}, selected={selected.Index}:{selected.Version}; "+
+                $"registered={labelRegistered}, eligible={labelEligible}, filtered={labelFiltered}, invalid={labelInvalid}; "+labelCounts.Describe());
         }
-        private void PublishBars()
+        private void PublishBars(double now)
         {
-            var camera=CameraProjection.Camera;
+            var camera=ResolveCamera();
             var result=coverage.Result;
-            if(camera==null||result==null){UpdateBars("[]");return;}
-            var matrix=CameraProjection.Matrix(camera);
+            if(result==null){UpdateBars("[]");return;}
+            var counts=new ProjectionCounts();
             // Compact tuples limit binding size on large city views. Positions
             // use the same projection as the game-tested school label layer.
             var rows=new List<object[]>();
             foreach(var bar in coverage.DisplayBars)
             {
-                if(!CameraProjection.TryProject(matrix,bar.Position,out float x,out float y))continue;
+                if(!counts.Project(camera,bar.Position,out float x,out float y))continue;
                 rows.Add(new object[]{bar.Entity.Index+":"+bar.Entity.Version,
                     Math.Round(x,5),Math.Round(y,5),Math.Round(bar.Fill,3),Math.Round(bar.Forecast,3),bar.Shortage});
             }
-            if(lastBarCount<0||(lastBarCount==0&&rows.Count>0))
-            {Mod.Log.Info($"AST coverage bars: {rows.Count}/{result.Bars.Count} visible residences; tier={placement}.");lastBarCount=rows.Count;}
+            barProjectionLog.Report(now,$"{camera.Source}|{camera.CameraId}|{placement}|{rows.Count>0}|{counts.Total>0}",()=>
+                $"AST coverage bars: {rows.Count}/{result.Bars.Count} visible residences; tier={placement}; {camera.Describe()}; "+counts.Describe());
             UpdateBars(JsonConvert.SerializeObject(rows));
         }
         private void UpdateBars(string value)
@@ -492,6 +608,7 @@ namespace AdvancedSchoolTab
         {if(value!=lastHud){lastHud=value;hudBinding?.Update(value);}}
         private void PublishOff()
         {
+            if(hasLabelFrame||!double.IsNegativeInfinity(lastLabelUiProbe))ResetProjectionProbe();
             UpdateLabels("[]");UpdateBars("[]");UpdateHud("{}");
             if(educationBinding!=null&&educationBinding.value)educationBinding.Update(false);
         }

@@ -58,13 +58,85 @@ static class Program
         // compilation of the actual adapter without asserting SDK compatibility.
         using(var optimizer=new CapacityOptimizer(default,default,default,default,default,default,default,default,default))
         {
-            Check(!optimizer.Ready&&!optimizer.CanApplyBulk&&optimizer.Status=="unavailable"&&
+            Check(!optimizer.Ready&&!optimizer.CanApplyBulk&&optimizer.Status=="idle"&&
                 optimizer.Recommended.Count==0,"cold observer has no estimates");
             optimizer.Tick(1,false,Array.Empty<SchoolRow>(),4000,4000,8000,0u);
-            Check(optimizer.Recommended.Count==0&&optimizer.Status=="unavailable","off view exposes no stale estimates");
+            Check(optimizer.Recommended.Count==0&&optimizer.Status=="idle","off view exposes no stale estimates");
             optimizer.Reset();
             Check(optimizer.Expected==0&&optimizer.Recommended.Count==0&&!optimizer.Ready,"world reset clears observer");
         }
+    }
+
+    static void TestOnDemandLifecycle()
+    {
+        var road=E(100);var lane=E(101);var house=E(102);var household=E(103);
+        var citizen=E(104);var city=E(105);var schoolEntity=E(106);
+        var data=new Dictionary<Entity,Dictionary<Type,object>>();
+        void Add(Entity e,params object[] values)=>data[e]=values.ToDictionary(v=>v.GetType());
+        Add(road,new List<Game.Net.SubLane>{new(){m_SubLane=lane,m_PathMethods=PathMethod.Road}});
+        Add(lane,new Game.Net.CarLane(),new Game.Net.Lane{m_StartNode=new PathNode(1),m_EndNode=new PathNode(2),m_MiddleNode=new PathNode(3)},
+            new Game.Net.Curve{m_Length=1000,m_Bezier=Lane(1,road,1,2,1000).Curve},
+            new Game.Net.EdgeLane{m_EdgeDelta=new Unity.Mathematics.float2(0,1)});
+        Add(house,new Game.Buildings.ResidentialProperty(),new Game.Buildings.Building{m_RoadEdge=road,m_CurvePosition=.25f},
+            new Game.Objects.Transform());
+        Add(household,new Game.Citizens.Household{m_Flags=Game.Citizens.HouseholdFlags.MovedIn},
+            new Game.Buildings.PropertyRenter{m_Property=house});
+        Add(citizen,new Game.Citizens.Citizen{m_BirthDay=-20},new Game.Citizens.HouseholdMember{m_Household=household});
+        Add(city,new List<Game.City.CityModifier>());
+        var rows=new[]{new SchoolRow{Entity=schoolEntity,Road=road,RoadPosition=.75f,Tier=SchoolTier.Elementary,Students=0,Capacity=1000,BaseCapacity=1000}};
+        var em=new EntityManager(data);
+        using var opt=new CapacityOptimizer(em,new EntityQuery(road),default,new EntityQuery(house),default,
+            new EntityQuery(citizen),new EntityQuery(E(107)),new EntityQuery(E(108)),new Game.Simulation.CitySystem(city));
+        EntityQuery.Enumerations=0;
+        for(int i=0;i<10;i++)opt.Tick(i*20,true,rows,4000,4000,8000,0);
+        Check(EntityQuery.Enumerations==0&&opt.Status=="idle"&&opt.Recommended.Count==0,"education tab idle: no citizen or road capture");
+        Check(!opt.Begin("bad"),"invalid request mode rejected");
+        Check(opt.Begin("bulk"),"bulk starts fresh");
+        var bulkSerial=opt.RequestSerial;
+        Check(!opt.Begin("bulk")&&opt.RequestSerial==bulkSerial,"duplicate bulk request idempotent");
+        Check(!opt.Revalidate(0,rows,4000,4000,8000),"working estimate never applies");
+        void Finish(double at)
+        {
+            for(int i=0;i<400&&!opt.HasResult;i++)
+            {opt.Tick(at+i*.001,true,rows,4000,4000,8000,0);Thread.Sleep(1);}
+            Check(opt.HasResult&&opt.Ready&&opt.Recommended[schoolEntity]==250,"one native shaped calculation ready while paused");
+        }
+        Finish(200);
+        Check(opt.CanApplyBulk&&opt.Matches("bulk",bulkSerial)&&!opt.Matches("single",bulkSerial),"bulk result has correct mode and serial");
+        Check(EntityQuery.Enumerations==4,"one citizen, edge, node and home enumeration per request");
+        for(int i=0;i<10;i++)opt.Tick(201+i*8,true,rows,4000,4000,8000,0);
+        Check(EntityQuery.Enumerations==4&&opt.HasResult,"completed bulk snapshot performs no periodic scans");
+        Check(opt.Revalidate(285,rows,4000,4000,8000),"completed snapshot revalidates without recapture");
+        Check(!opt.Revalidate(286,rows,3000,4000,8000)&&opt.Status=="stale"&&opt.Recommended.Count==0,
+            "changed limits invalidate snapshot without recapture");
+        opt.Tick(287,true,rows,3000,4000,8000,0);
+        Check(EntityQuery.Enumerations==4,"stale snapshot does not automatically rerun");
+        // New request, no stale bulk consent accepted.
+        Check(opt.Begin("single")&&opt.RequestSerial!=bulkSerial&&!opt.Matches("bulk",bulkSerial),"individual request starts its own snapshot");
+        Finish(290);
+        int singleSerial=opt.RequestSerial;
+        Check(opt.Matches("single",singleSerial)&&EntityQuery.Enumerations==8,"individual also performs just one citywide capture");
+        // A new capacity or school membership makes any old whole-city recommendation stale.
+        rows[0].Capacity=1100;
+        Check(!opt.Revalidate(291,rows,4000,4000,8000)&&opt.Status=="stale","capacity changed since estimate; apply rejected");
+        Check(opt.Begin("single")&&opt.RequestSerial!=singleSerial,"explicit recalculate re-arms stale individual picker");
+        Finish(292);
+        Check(!opt.Revalidate(292+CapacityOptimizer.SnapshotLifetimeSeconds+1,rows,4000,4000,8000)
+            &&opt.Status=="stale","expired snapshot cannot apply");
+        Check(opt.Begin("bulk"),"restart after stale");
+        opt.Tick(420,true,rows,4000,4000,8000,0);
+        opt.Reset(); // cancellation during background solver / native capture
+        int cancelled=EntityQuery.Enumerations;
+        for(int i=0;i<10;i++)opt.Tick(421+i,true,rows,4000,4000,8000,0);
+        Check(opt.Mode==null&&opt.Status=="idle"&&!opt.HasResult&&EntityQuery.Enumerations==cancelled,
+            "cancel prevents completion and no scan resumes in education tab");
+        Check(opt.Begin("single"),"fresh request after cancellation");
+        opt.Tick(445,true,rows,4000,4000,8000,0);
+        opt.Tick(446,false,rows,4000,4000,8000,0);
+        Check(opt.Mode==null&&opt.Recommended.Count==0,"closing education clears inflight request");
+        cancelled=EntityQuery.Enumerations;
+        opt.Tick(450,true,rows,4000,4000,8000,0);
+        Check(EntityQuery.Enumerations==cancelled&&opt.Status=="idle","reopen does not restore cancelled request");
     }
 
     static void Main()
@@ -151,6 +223,7 @@ static class Program
         try {net.ToNearestSchools(schools,4000,new CancellationToken(true));Check(false,"cancellation");}
         catch(OperationCanceledException){Check(true,"cancellation");}
         TestRoutingAdapter();
+        TestOnDemandLifecycle();
         Console.WriteLine($"AST optimization: {checks} checks passed (mock SDK shapes for adapter, NOT game SDK).");
     }
 }

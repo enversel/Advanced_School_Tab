@@ -1,11 +1,11 @@
-export type Label = { id:string; name?:string|null; tier:number; students:number|null; capacity:number|null;
+export type Label = { id:string; projectionGeneration?:number; name?:string|null; tier:number; students:number|null; capacity:number|null;
   ratio:number|null; x:number; y:number; selected:boolean; count?:number; recommendedCapacity?:number|null; estimatedCapacity?:number|null; baseCapacity?:number|null;
-  upkeepPercent?:number|null; capacityEditable?:boolean; groundX?:number|null; groundY?:number|null; optimizationReason?:string|null; eligibleDemand?:number|null; unservedDemand?:number|null; confirmedDemand?:number|null };
+  upkeepPercent?:number|null; capacityEditable?:boolean; groundX?:number|null; groundY?:number|null; optimizationReason?:string|null; optimizationRequestSerial?:number; eligibleDemand?:number|null; unservedDemand?:number|null; confirmedDemand?:number|null };
 export type Hud = { mode?:number; tier?:number; threshold?:number; state?:number; eligible?:number;
   total?:number; missing?:number; unreachable?:number; students?:number; unknownHomes?:number;
-  education?:boolean; panelConnected?:boolean; selectedName?:string|null; preview?:number; capacityReady?:boolean; missingDemand?:number; maxDistance?:number;
-  optimizationReady?:boolean; optimizationStatus?:string; optimizationCount?:number; optimizationExpected?:number;
-  optimizationPaused?:boolean; optimizationObserved?:number; optimizationDemand?:number|null; optimizationUnreachable?:number|null; optimizationMessage?:string|null;
+  education?:boolean; panelConnected?:boolean; labelProjectionGeneration?:number; selectedName?:string|null; preview?:number; capacityReady?:boolean; missingDemand?:number; maxDistance?:number;
+  optimizationReady?:boolean; optimizationAvailable?:boolean; optimizationMode?:"bulk"|"single"|null; optimizationRequestSerial?:number; optimizationStatus?:string; optimizationCount?:number; optimizationExpected?:number;
+  optimizationPaused?:boolean; optimizationObserved?:number|null; optimizationDemand?:number|null; optimizationUnreachable?:number|null; optimizationMessage?:string|null;
   optimizationAction?:string|null; optimizationApplied?:number; optimizationActionSerial?:number };
 export const filterBits = [1,2,4] as const;
 export function toggle(mask:number,bit:number):number { return (mask^bit)&7; }
@@ -62,6 +62,13 @@ export function hasRecommendation(l:Label):boolean {
 export function canOptimizeSchool(l:Label):boolean {
   return editableSchool(l)&&hasRecommendation(l)&&typeof l.students==="number"&&
     Number.isInteger(l.students)&&l.students>=0&&l.recommendedCapacity!>=l.students;
+}
+// Never show or submit a recommendation carried by an older HUD or label
+// binding. The native trigger checks the same request serial and mode.
+export function currentOptimizationLabel(l:Label,state:Hud):boolean{
+  return state.optimizationMode==="single"&&
+    (state.optimizationStatus==="ready"||state.optimizationStatus==="partial")&&
+    Number.isInteger(state.optimizationRequestSerial)&&l.optimizationRequestSerial===state.optimizationRequestSerial;
 }
 export function capacityCostPercent(l:Label):number|null {
   return hasRecommendation(l)&&typeof l.baseCapacity==="number"&&Number.isFinite(l.baseCapacity)&&l.baseCapacity>0

@@ -27,7 +27,7 @@ namespace Game.Common {public struct TimeData {}}
 namespace Game.Prefabs {public struct EducationParameterData {}}
 namespace Game.City {public struct CityModifier {}}
 namespace Game.Simulation {
-    public class CitySystem {public Unity.Entities.Entity City=>default;}
+    public class CitySystem {public Unity.Entities.Entity City{get;} public CitySystem(Unity.Entities.Entity city=default){City=city;}}
     public static class TimeSystem {public static int GetDay(uint f,Game.Common.TimeData d)=>0;}
     public static class ApplyToSchoolSystem {
         public static float GetEnteringProbability(Game.Citizens.CitizenAge age,bool worker,int level,int wellbeing,float willingness,System.Collections.Generic.List<Game.City.CityModifier> modifiers,ref Game.Prefabs.EducationParameterData p)=>0;

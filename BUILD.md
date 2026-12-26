@@ -143,3 +143,38 @@ dotnet run --project .\Tests\CapacityAdapterFixtures\CapacityAdapterFixtures.csp
 Build the actual mod using the existing commands (C# first, UI last), then
 test same-prefab school isolation, upkeep changes in the native game info
 panel/actual budget, and save/reload before bulk optimization. A paused map can also compute local demand; wait for the estimate status to become ready before bulk optimization.
+
+## Camera / on-demand capacity optimization candidate
+
+This additional test branch is based on published v0.2.0; it is **not** a PDX release. Close CS2 and use a copied save. Disable the subscribed AST package in the test playset if it would otherwise duplicate the local Debug package; leave other required mods unchanged. Stop at the first command failure.
+
+```powershell
+Set-Location C:\CS2Modding\Advanced_School_Tab
+git fetch origin
+git switch fix/camera-projection-on-demand
+git pull --ff-only origin fix/camera-projection-on-demand
+git rev-parse --short HEAD
+```
+
+Run the independent fixtures in sections 2 and Capacity optimization and the added projection fixture below, then the actual Windows SDK build (section 3), then UI typecheck/test/build (section 4). Rebuild DLL first and UI last into the same local mod directory. Keep the old published package untouched.
+
+```powershell
+dotnet run --project .\Tests\ProjectionFixtures\ProjectionFixtures.csproj -c Release
+```
+
+Acceptance in a copied save:
+
+1. Open education, zoom/pan/rotate across the city and through other camera modes, including edge-on and far-out views. Labels locate schools whether buildings obscure them; clustered same-type schools have no individual +/- controls. Distinct types remain available. Close/open education, select a school, and enter/exit placement; verify resident marks and road-access bars.
+2. Leave ordinary education overview open 60 seconds (running and paused). School labels continue updating; there should be no new capacity estimation job or citizen/road optimization scan until clicking an optimization control. Placement access calculations are separate and should still work.
+3. Click all-school optimization. Confirm a loading state, a fresh estimate, then the existing confirmation and save warning. Cancel once and verify no change; repeat, confirm once and verify only the intended adjustments. No continuous re-estimation after leaving the optimization flow. Check individual toggle, hover recommendation/click, cancel, stale snapshot/timeout, then re-open. Manual +/- buttons and proportional upkeep should still work when not optimizing.
+4. With alternate camera/mod combinations in a copied test playset, compare actual camera source, projected coordinates and counts from the new log. Do not change or save an existing valuable city when disabling other content. If AST cannot provide usable labels check that vanilla school markers return rather than disappearing indefinitely. Deliberately all-off filters remain distinct from a failed projection.
+5. Save/reload and verify manual capacity/upkeep, localization, restoration of vanilla markers when leaving education and no autonomous optimization request on load.
+
+Diagnostic collection:
+
+```powershell
+$log = Join-Path $env:USERPROFILE 'AppData\LocalLow\Colossal Order\Cities Skylines II\Logs\AdvancedSchoolTab.Mod.log'
+Get-Content $log -Tail 300
+```
+
+If the same issue occurs, record one screenshot and the AST log after opening Education, zooming/panning once, selecting a school, and waiting a few seconds. Include whether vanilla markers return. The log should distinguish camera/projection, UI layout, marker lifecycle and optimization state without requesting the entire playset as the first step.
